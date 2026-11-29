@@ -501,7 +501,7 @@ Writing to any other path (e.g. `~/Downloads`, `~/Desktop`) throws `EPERM: opera
 ## rules
 
 - **Initialize state.page first**: see "working with pages". There is no default `page`. At the start of a task, assign `state.page` (a new tab, or the tab the user pointed to) and use `state.page` for all automation steps.
-- **Multiple calls**: use multiple execute calls for complex logic - helps understand intermediate state and isolate which action failed
+- **Multiple calls while exploring**: use multiple execute calls to learn a new page - helps understand intermediate state and isolate which action failed. Once a flow is known, run it in one call (see "batching")
 - **Never close**: never call `browser.close()` or `context.close()`. Only close pages you created or if user asks
 - **No bringToFront**: never call it unless the user asks, it steals focus and you can interact with background pages. For a sign-in, 2FA code, captcha or approval, call `handoff`, send its link in chat and wait for the page to show it's done
 - **Click before keyboard input in extension mode.** Call `click()` on the target field immediately before `fill()` or `keyboard` methods. CDP sends keyboard input to the browser's OS-focused surface, so DOM focus and `bringToFront()` can still leave text in Chrome's omnibox.
@@ -512,7 +512,7 @@ Writing to any other path (e.g. `~/Downloads`, `~/Desktop`) throws `EPERM: opera
 - **Always print page logs after every action**: call `getLatestLogs({ page: state.page, sinceLastCall: true })` after every goto, click, or submit to catch console errors and warnings. Do not manually collect `page.on('console')` events; manual listeners miss logs emitted before the listener is attached. The first `sinceLastCall` call returns all buffered logs including startup and hydration errors. `getLatestLogs` needs `page`. `snapshot` needs `page`, or a `locator`/`frame` from your tab.
 - **CDP sessions**: use `getCDPSession({ page: state.page })` not `state.page.context().newCDPSession()` - NEVER use `newCDPSession()` method, it doesn't work through playwriter relay
 - **Wait for load**: use `state.page.waitForLoadState('domcontentloaded')` not `state.page.waitForEvent('load')` - waitForEvent times out if already loaded
-- **Minimize timeouts**: prefer proper waits (`waitForSelector`, `waitForPageLoad`) over `state.page.waitForTimeout()`. Short timeouts (1-2s) are acceptable for non-deterministic events like animations, tab opens, or async UI updates where no specific selector is available
+- **No fixed waits over 1s**: wait for the content you need. On unknown pages wait for text, not a selector: `await state.page.waitForFunction(() => /€\s?\d/.test(document.body.innerText))` or `await state.page.getByText(/€\s?\d/).first().waitFor()`. Around clicks that load data: `await Promise.all([state.page.waitForResponse((r) => r.url().includes('/cart')), button.click()])`. Execute prints a `[WARNING]` when `waitForTimeout()` calls add up to more than 3s
 - **Snapshot before screenshot**: always use `snapshot({ page: state.page })` first to understand page state (text-based, fast, cheap). Only use `screenshot` when you specifically need visual/spatial information. Never take a screenshot just to check if a page loaded or to read text content — snapshot gives you that instantly without burning image tokens
 - **Always use absolute file paths for Playwright artifact APIs**: for `page.screenshot({ path })`, `locator.screenshot({ path })`, `elementHandle.screenshot({ path })`, `page.pdf({ path })`, `download.saveAs(path)`, and `video.saveAs(path)`, always pass an absolute path. Relative paths are resolved by Playwright client internals, not the sandboxed `fs`, so they may use the relay server cwd instead of your session cwd.
 - **Use snapshot() for element discovery, inspect() for layout**: `snapshot({ page: state.page })` shows roles, text, and locators — use it to find elements and check visibility. `inspect()` shows bounding boxes, scroll state, and computed styles — use it when you need layout or scroll info. Do NOT write `page.evaluate()` calls to query class names, bounding boxes, or visibility flags. Reserve `page.evaluate()` for state mutations (e.g., `localStorage.clear()`, `el.scrollTop += 300`) or extracting non-DOM data (e.g., `window.__CONFIG__`)
@@ -564,6 +564,28 @@ console.log('Logs:', logs)
 ```
 
 Use `getLatestLogs({ page: state.page, sinceLastCall: true })` after every action, `getLatestLogs({ page: state.page, search })` for targeted debugging, `state.page.url()` for navigation, screenshots only for visual layout issues.
+
+### batching
+
+Observe → act → observe is for exploring. Each execute call costs a model turn, so once a flow is known (selectors found, steps work), do the whole flow in one call. For many sites, run them in parallel tabs:
+
+```js
+const urls = ['https://shop-a.com/p/1', 'https://shop-b.com/p/2']
+const results = await Promise.all(urls.map(async (url) => {
+  const page = await context.newPage()
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded' })
+    const price = page.getByText(/€\s?\d/).first()
+    await price.waitFor()
+    return { url, price: await price.textContent() }
+  } catch (e) {
+    return { url, error: e.message }
+  } finally {
+    await page.close()
+  }
+}))
+console.log(results)
+```
 
 ## common mistakes to avoid
 
@@ -854,6 +876,14 @@ const data = await state.page.evaluate(async (url) => {
   return await resp.text()
 }, 'https://example.com/protected/resource')
 ```
+
+**Fast data from the site's JSON** - instead of clicking through pages, `fetch` the site's own endpoints inside the page (same cookies and cart). Shopify: `/products/<handle>.js`, `/cart.js`, `POST /cart/add.js`. WooCommerce Store API: `/wp-json/wc/store/v1/products?search=...`, `/wp-json/wc/store/v1/cart`. For other sites, find their JSON calls with `page.on('response')`:
+
+```js
+const cart = await state.page.evaluate(async () => (await fetch('/cart.js')).json())
+```
+
+**Skip images and fonts** - `page.route` works: `await state.page.route('**/*', (r) => ['image', 'font', 'media'].includes(r.request().resourceType()) ? r.abort() : r.continue())`
 
 **Read and set cookies** - `context.cookies(url)`, `context.addCookies()` and `route.fetch()` work. Always pass a URL to `context.cookies()`: without one it returns every cookie in the user profile. `context.clearCookies()` throws, because it would delete cookies for every site.
 

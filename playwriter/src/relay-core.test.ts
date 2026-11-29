@@ -598,6 +598,30 @@ describe('Relay Core Tests', () => {
     }
   }, 30000)
 
+  it('should warn when waitForTimeout calls in one execute sum over 3s', async () => {
+    const result = await client.callTool({
+      name: 'execute',
+      arguments: {
+        code: js`
+          const page = await context.newPage();
+          await page.waitForTimeout(100);
+          // Counted when called, so closing the page keeps the test fast.
+          const longWait = page.waitForTimeout(3500).catch(() => {});
+          await page.close();
+          await longWait;
+        `,
+      },
+    })
+    expect(result.content).toMatchInlineSnapshot(`
+      [
+        {
+          "text": "[WARNING] waitForTimeout() calls add up to 3.6s in this call. Wait for the content instead: page.waitForFunction(() => /€\\s?\\d/.test(document.body.innerText)), locator.waitFor(), or Promise.all([page.waitForResponse(...), button.click()]).",
+          "type": "text",
+        },
+      ]
+    `)
+  }, 30000)
+
   it('should expose cloud cookie transfer in local CLI sessions', async () => {
     const createResponse = await fetch(`${SERVER_URL}/cli/session/new`, {
       method: 'POST',

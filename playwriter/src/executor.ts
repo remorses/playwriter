@@ -302,6 +302,8 @@ function isDisconnectionError(error: Error): boolean {
 }
 
 const MAX_LOGS_PER_PAGE = 5000
+// Sum of page.waitForTimeout() in one execute call above which we suggest real waits
+const FIXED_WAIT_WARNING_MS = 3000
 
 const ALLOWED_MODULES = new Set([
   'path',
@@ -643,6 +645,8 @@ export class PlaywrightExecutor {
   private pagesWithListeners = new WeakSet<Page>()
   /** Pages whose main frame navigated during the running execute script; null outside of one. */
   private navigatedPages: Set<Page> | null = null
+  /** Total page.waitForTimeout() ms in the running execute script. */
+  private fixedWaitMs = 0
   private suppressPageCloseWarnings = false
   private operationTail: Promise<void> = Promise.resolve()
   /** Queued or running operations. Used with lastActivityAt for idle cleanup. */
@@ -974,6 +978,12 @@ export class PlaywrightExecutor {
     }
     this.pagesWithListeners.add(page)
     this.setupPageCloseDetection(page)
+    // Per-page wrapper (not a prototype patch) so headless sessions sharing one connection count only their own waits.
+    const waitForTimeout = page.waitForTimeout.bind(page)
+    page.waitForTimeout = (timeout) => {
+      this.fixedWaitMs += timeout
+      return waitForTimeout(timeout)
+    }
     page.on('crash', () => {
       const keys = this.stateKeysForPage(page)
       if (keys.length === 0) {
@@ -2195,6 +2205,7 @@ export class PlaywrightExecutor {
 
       scriptStartedAt = Date.now()
       this.navigatedPages = new Set()
+      this.fixedWaitMs = 0
       const result = await (async () => {
         let timer: ReturnType<typeof setTimeout> | undefined
         let onCallerAbort: (() => void) | undefined
@@ -2253,6 +2264,13 @@ export class PlaywrightExecutor {
         }
       }
 
+      if (this.fixedWaitMs > FIXED_WAIT_WARNING_MS) {
+        this.enqueueWarning(
+          `waitForTimeout() calls add up to ${(this.fixedWaitMs / 1000).toFixed(1)}s in this call. Wait for the content instead: ` +
+            'page.waitForFunction(() => /€\\s?\\d/.test(document.body.innerText)), locator.waitFor(), ' +
+            'or Promise.all([page.waitForResponse(...), button.click()]).',
+        )
+      }
       await this.reportBotChallenges({ pages: this.navigatedPages, deadline: challengeDeadline(), signal })
 
       const responseText = boundExecuteOutput({
