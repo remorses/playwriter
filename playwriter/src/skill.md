@@ -883,8 +883,6 @@ const data = await state.page.evaluate(async (url) => {
 const cart = await state.page.evaluate(async () => (await fetch('/cart.js')).json())
 ```
 
-**Skip images and fonts** - `page.route` works: `await state.page.route('**/*', (r) => ['image', 'font', 'media'].includes(r.request().resourceType()) ? r.abort() : r.continue())`
-
 **Read and set cookies** - `context.cookies(url)`, `context.addCookies()` and `route.fetch()` work. Always pass a URL to `context.cookies()`: without one it returns every cookie in the user profile. `context.clearCookies()` throws, because it would delete cookies for every site.
 
 ```js
