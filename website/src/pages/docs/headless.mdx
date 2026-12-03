@@ -68,6 +68,21 @@ playwriter session new --direct wss://xxx.cdp.browser-use.com
 playwriter session new --direct 192.168.1.50:9222
 ```
 
+For a hosted browser, set `CDP_URL` to the full browser-level WebSocket URL, including any path and query string.
+Keep access URLs out of shared logs. For an authenticated example, see the [Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections).
+
+```bash
+playwriter session new --direct "$CDP_URL"
+```
+
+Set `SESSION_ID` to the ID printed by `session new`, then read the titles of the existing tabs.
+
+```bash
+playwriter -s "$SESSION_ID" -e 'for (const tab of context.pages()) console.log(await tab.title())'
+```
+
+Use `playwriter session delete "$SESSION_ID"` when finished. The remote browser and its existing tabs stay open.
+
 ### Enable remote debugging in Chrome
 
 Either:
