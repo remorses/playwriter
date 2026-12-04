@@ -3,7 +3,6 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import http from 'node:http'
-import vm from 'node:vm'
 import { chromium, type Page, type Browser } from '@xmorse/playwright-core'
 import { clearHandoff, focusHandoff, handoff, waitForHandoff } from './handoff.js'
 
@@ -53,9 +52,9 @@ describe('handoff', () => {
     server?.close()
   })
 
-  it('shows a corner card with a Done button that ends a manual handoff', async () => {
+  it('shows a corner card with a Done button that ends the wait', async () => {
     await page.goto(`${baseUrl}/sign-in`)
-    await handoff({ page, relayUrl: RELAY, message: 'Approve the sign-in on your phone.', manual: true })
+    await handoff({ page, relayUrl: RELAY, message: 'Approve the sign-in on your phone.' })
     const card = page.locator(`${HOST} .card.corner`)
     expect(await card.textContent()).toMatchInlineSnapshot(
       `"PlaywriterApprove the sign-in on your phone.Press Done when finished.Done"`,
@@ -63,8 +62,6 @@ describe('handoff', () => {
 
     const wait = waitForHandoff({ page, timeout: 10_000 })
     await page.locator(`${HOST} .done-button`).click()
-    await page.locator(`${HOST} .got`).waitFor({ timeout: 2000 })
-    expect(await page.locator(`${HOST} .got`).textContent()).toMatchInlineSnapshot(`"Got it, carrying on."`)
     await wait
     expect(await page.locator(HOST).count()).toBe(0)
   })
@@ -96,6 +93,49 @@ describe('handoff', () => {
     expect(await page.locator(HOST).count()).toBe(0)
   })
 
+  it('stays gone after Done or close, with no wait running', async () => {
+    for (const button of ['.done-button', '.close']) {
+      await page.goto(`${baseUrl}/sign-in`)
+      await handoff({ page, relayUrl: RELAY, message: 'Approve the sign-in on your phone.' })
+      await page.locator(`${HOST} ${button}`).click()
+      await page.locator(HOST).waitFor({ state: 'detached', timeout: 3000 })
+      await page.goto(`${baseUrl}/sign-in?again`)
+      await page.waitForTimeout(300)
+      expect(await page.locator(`${HOST}, ${RING}`).count()).toBe(0)
+    }
+    // the user closed it before the agent started waiting
+    await expect(waitForHandoff({ page })).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: waitForHandoff: the user closed the Playwriter card without finishing. Ask them in chat what to do.]`)
+  })
+
+  it('hears Done after a navigation, in Playwright and Patchright', async () => {
+    // same API as Playwright at runtime, but its types are a separate copy
+    const patchright = (await import('@playwriter/patchright-core')).chromium as typeof chromium
+    const patchrightBrowser = await patchright.launch({ headless: true })
+    try {
+      for (const tab of [page, await patchrightBrowser.newPage()]) {
+        await tab.goto(`${baseUrl}/sign-in`)
+        await handoff({ page: tab, relayUrl: RELAY, message: 'Approve the sign-in on your phone.' })
+        await tab.goto(`${baseUrl}/sign-in?again`)
+        await tab.locator(`${HOST} .done-button`).click()
+        await waitForHandoff({ page: tab, timeout: 3000 })
+        expect(await tab.locator(HOST).count()).toBe(0)
+      }
+    } finally {
+      await patchrightBrowser.close()
+    }
+  })
+
+  it('an old wait never clears the handoff that replaced it', async () => {
+    await page.goto(`${baseUrl}/sign-in`)
+    await handoff({ page, relayUrl: RELAY, message: 'First step.' })
+    const wait = waitForHandoff({ page, timeout: 3000 })
+    await page.locator(`${HOST} .done-button`).click()
+    await handoff({ page, relayUrl: RELAY, message: 'Second step.' })
+    await wait
+    expect(await page.locator(`${HOST} .ask`).textContent()).toBe('Second step.')
+    await clearHandoff({ page })
+  })
+
   it('moves a target card to the corner when a navigation drops the target', async () => {
     await page.goto(`${baseUrl}/sign-in`)
     await handoff({ page, relayUrl: RELAY, message: 'Type your email here.', target: page.locator('#email') })
@@ -105,7 +145,7 @@ describe('handoff', () => {
     await clearHandoff({ page })
   })
 
-  it('rings a target, follows it on scroll, and ends on a URL match', async () => {
+  it('rings a target, follows it on scroll, and ends on Done', async () => {
     await page.goto(`${baseUrl}/sign-in`)
     await handoff({ page, relayUrl: RELAY, message: 'Type your email here.', target: page.locator('#email') })
     const field = (await page.locator('#email').boundingBox())!
@@ -126,45 +166,19 @@ describe('handoff', () => {
     const scrolledRing = (await page.locator(RING).boundingBox())!
     expect(Math.abs(scrolledRing.y - (scrolledField.y - 4))).toBeLessThan(1)
 
-    const wait = waitForHandoff({ page, until: /\/home$/, timeout: 10_000 })
-    await page.locator('#go').click()
+    const wait = waitForHandoff({ page, timeout: 10_000 })
+    await page.locator(`${HOST} .done-button`).click()
     await wait
-    expect(page.url()).toBe(`${baseUrl}/home`)
     expect(await page.locator(`${HOST}, ${RING}`).count()).toBe(0)
   })
 
   it('ends any wait with an error when the user closes the card', async () => {
     await page.goto(`${baseUrl}/sign-in`)
     await handoff({ page, relayUrl: RELAY, message: 'Type your email here.', target: page.locator('#email') })
-    const wait = waitForHandoff({ page, until: /\/home$/, timeout: 10_000 })
+    const wait = waitForHandoff({ page, timeout: 10_000 })
     await page.locator(`${HOST} .close`).click()
     await expect(wait).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: waitForHandoff: the user closed the Playwriter card without finishing. Ask them in chat what to do.]`)
     expect(await page.locator(`${HOST}, ${RING}`).count()).toBe(0)
-  })
-
-  it('ends on a page function', async () => {
-    await page.goto(`${baseUrl}/sign-in`)
-    await handoff({ page, relayUrl: RELAY, message: 'Type anything in the email box.' })
-    const wait = waitForHandoff({
-      page,
-      until: () => document.querySelector('#email').value.length > 0,
-      timeout: 10_000,
-    })
-    await page.locator('#email').fill('x')
-    await wait
-    expect(await page.locator(HOST).count()).toBe(0)
-  })
-
-  it('accepts a RegExp built in the execute sandbox', async () => {
-    await page.goto(`${baseUrl}/sign-in`)
-    await handoff({ page, relayUrl: RELAY, message: 'Press Continue.' })
-    // sandbox code runs in its own vm context, so its RegExp is not an instance of this realm's RegExp
-    const until = vm.runInNewContext('/\\/home$/')
-    expect(until instanceof RegExp).toBe(false)
-    const wait = waitForHandoff({ page, until, timeout: 10_000 })
-    await page.locator('#go').click()
-    await wait
-    expect(await page.locator(HOST).count()).toBe(0)
   })
 
   it('returns a focus link that works until the handoff ends', async () => {
@@ -177,16 +191,16 @@ describe('handoff', () => {
     expect(await focusHandoff({ token })).toBe(false)
   })
 
-  it('needs a handoff, and `until` unless it is manual', async () => {
+  it('fails clearly with no handoff, on timeout, and when clearHandoff ends it', async () => {
     await page.goto(`${baseUrl}/sign-in`)
-    await expect(waitForHandoff({ page, until: /x/ })).rejects.toThrowErrorMatchingInlineSnapshot(
+    await expect(waitForHandoff({ page })).rejects.toThrowErrorMatchingInlineSnapshot(
       `[Error: waitForHandoff: no handoff is showing on this page. Call handoff({ page, message }) first.]`,
     )
     await handoff({ page, relayUrl: RELAY, message: 'Sign in with your own account.' })
-    await expect(waitForHandoff({ page })).rejects.toThrowErrorMatchingInlineSnapshot(
-      `[Error: waitForHandoff needs \`until\` (a URL RegExp or a page function), or a handoff with \`manual: true\`]`,
-    )
+    await expect(waitForHandoff({ page, timeout: 50 })).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: waitForHandoff: the user did not press Done within 50ms. The card is still showing.]`)
+    const wait = expect(waitForHandoff({ page })).rejects.toThrowErrorMatchingInlineSnapshot(`[Error: waitForHandoff: the handoff ended before the step was done: a new handoff replaced it, or clearHandoff ran.]`)
     await clearHandoff({ page })
+    await wait
   })
 
   it('raises no console errors or CSP violations', () => {

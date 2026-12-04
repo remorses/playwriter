@@ -400,17 +400,14 @@ For a step only the user can do (sign-in, 2FA code, captcha, phone approval), ca
 ```js
 const { link } = await handoff({ page: state.page, message: 'Sign in to Discord with your own account.' })
 await handoff({ page: state.page, message: 'Enter the 6-digit code.', target: state.page.locator('#otp') }) // rings the field
-await handoff({ page: state.page, message: 'Approve the sign-in on your phone.', manual: true }) // nothing on the page changes: adds a Done button
 ```
 
-Then wait in a separate execute with a long `--timeout`. It holds the session; on timeout the card stays, so wait again. It throws if the user closes the card: then ask in chat.
+Then wait in a separate execute with a long `--timeout`. It returns when the user presses Done on the card; then check the page yourself. It holds the session; on timeout the card stays, so wait again. It throws if the user closes the card: then ask in chat.
 
 **Never wait in a blocking call.** Run `waitForHandoff` only in a background shell, background execute or subagent. First send the link to the user and end your turn (in Kimaki: start the background wait, run `kimaki sleep`, then write the message). Text written mid-turn may never reach the user, so they never know they must act.
 
 ```js
-await waitForHandoff({ page: state.page, until: /\/channels\/@me/ }) // URL RegExp
-await waitForHandoff({ page: state.page, until: () => !location.href.includes('/login') }) // runs in the page, no arguments
-await waitForHandoff({ page: state.page }) // manual: waits for Done
+await waitForHandoff({ page: state.page }) // returns on Done
 await clearHandoff({ page: state.page }) // remove the card without waiting
 ```
 

@@ -3,8 +3,8 @@
  *
  * handoff() shows a Playwriter card saying what to do: in the top-right corner, or beside a `target` element
  * with a ring around it. It never steals focus; it returns a link that brings the tab to the front when the
- * user opens it. waitForHandoff() then waits for the page to show the step is done, so the user's own action
- * is what resumes the agent.
+ * user opens it. waitForHandoff() then waits for the user to press Done, so the user's own action is what
+ * resumes the agent.
  *
  * The card has to work on any page, so:
  * - it lives in a shadow root, and its styles are a constructed stylesheet: a strict `style-src` CSP blocks
@@ -14,12 +14,13 @@
  * - the ring and the spotlight card follow the target with CSS anchor positioning, so nothing reads the
  *   scroll position. An anchor name does not resolve from inside a shadow root, so the card's host and the
  *   ring are light-DOM elements positioned with inline !important styles
- * - each wait is one function predicate that also watches the close button, so closing the card ends any wait
+ * - it renders in Playwriter's isolated world, and its Done and close buttons report clicks through a CDP
+ *   binding only that world sees. A click ends the handoff in Node right away, waiting or not, so the card
+ *   never comes back on a later navigation
  */
 
 import type { Locator, Page } from '@xmorse/playwright-core'
-import util from 'node:util'
-import { evaluateIsolated } from './playwright-import.js'
+import { evaluateInPlaywriterWorld, getCDPSessionForPage, PLAYWRITER_WORLD_NAME } from './cdp-session.js'
 import { sleep } from './utils.js'
 
 export interface HandoffOptions {
@@ -28,31 +29,39 @@ export interface HandoffOptions {
   message: string
   /** Element to ring and put the card beside. Without it the card sits in the top-right corner. */
   target?: Locator
-  /** Nothing on the page shows the step is done: the card gets a Done button, and waitForHandoff returns on it. */
-  manual?: boolean
 }
 
 export interface WaitForHandoffOptions {
   page: Page
-  /** URL pattern, or a function run in the page, that holds once the step is done. Not used by a manual handoff. */
-  until?: RegExp | (() => unknown)
   /** Milliseconds; 0 (the default) waits until the execute timeout. */
   timeout?: number
 }
 
 interface CardSpec {
   message: string
-  manual: boolean
   spot: boolean
-  done: boolean
 }
 
 const HOST_ID = '__playwriter_handoff'
 const RING_ID = '__playwriter_handoff_ring'
 const TARGET_ATTR = 'data-playwriter-handoff-target'
-const CONFIRM_MS = 1200
+const LEAVE_MS = 200
 
-const handoffs = new WeakMap<Page, { spec: CardSpec; rerender: () => void }>()
+type Click = 'done' | 'closed'
+
+interface ActiveHandoff {
+  spec: CardSpec
+  /** CDP binding the card's buttons call, unique per handoff. */
+  binding: string
+  /** Set when the user clicks Done or close. */
+  clicked?: { click: Click; at: number }
+  /** Resolves on a click, or when clearHandoff or a new handoff ends this one. */
+  ended: Promise<void>
+  /** Stops re-rendering after navigations and listening for clicks. */
+  dispose: () => Promise<void>
+}
+
+const handoffs = new WeakMap<Page, ActiveHandoff>()
 // token → tab for the focus link, served by the relay at /handoff/:token
 const focusTokens = new Map<string, Page>()
 
@@ -64,16 +73,14 @@ export async function handoff({
   page,
   message,
   target,
-  manual = false,
   relayUrl,
 }: HandoffOptions & { relayUrl: string }): Promise<{ link: string }> {
-  await clearTarget({ page })
+  await clearHandoff({ page })
   if (target) {
     await target.evaluate((el, attr) => el.setAttribute(attr, ''), TARGET_ATTR)
   }
-  await showCard({ page, spec: { message, manual, spot: Boolean(target), done: false } })
+  await startHandoff({ page, spec: { message, spot: Boolean(target) } })
   await scrollToTarget({ page })
-  forgetFocusTokens({ page })
   const token = crypto.randomUUID()
   focusTokens.set(token, page)
   return { link: `${relayUrl}/handoff/${token}` }
@@ -92,9 +99,9 @@ export async function focusHandoff({ token }: { token: string }): Promise<boolea
 }
 
 async function scrollToTarget({ page }: { page: Page }): Promise<void> {
-  await evaluateIsolated({
-    target: page,
-    fn: (attr: string) => {
+  await inPage({
+    page,
+    fn: (attr) => {
       const el = document.querySelector(`[${attr}]`)
       const rect = el?.getBoundingClientRect()
       if (!el || (rect.top >= 0 && rect.bottom <= window.innerHeight)) return
@@ -102,6 +109,11 @@ async function scrollToTarget({ page }: { page: Page }): Promise<void> {
     },
     arg: TARGET_ATTR,
   }).catch(() => {})
+}
+
+/** Runs fn(arg) in Playwriter's isolated world of the main frame: page scripts cannot see it. */
+async function inPage<A>({ page, fn, arg }: { page: Page; fn: (arg: A) => void; arg: A }): Promise<void> {
+  await evaluateInPlaywriterWorld({ page, expression: `(${fn.toString()})(${JSON.stringify(arg)})` })
 }
 
 function forgetFocusTokens({ page }: { page: Page }): void {
@@ -156,88 +168,133 @@ fetch(location.pathname, { method: 'POST' }).then((res) => {
 }
 
 /**
- * Waits for Done on a manual card, or for `until` on any other, shows a short confirmation, then clears the card.
- * Throws if the user closes the card instead.
+ * Waits for the user to press Done, then clears the card.
+ * Returns at once if the user already pressed Done. Throws if the user closes the card instead.
  */
-export async function waitForHandoff({ page, until, timeout = 0 }: WaitForHandoffOptions): Promise<void> {
+export async function waitForHandoff({ page, timeout = 0 }: WaitForHandoffOptions): Promise<void> {
   const current = handoffs.get(page)
   if (!current) {
     throw new Error('waitForHandoff: no handoff is showing on this page. Call handoff({ page, message }) first.')
   }
-  // the buttons set data-state on the host ("done" or "closed"), `until` covers everything else
-  let finished: string
-  if (current.spec.manual) {
-    finished = 'false'
-  } else if (util.types.isRegExp(until)) {
-    // sandbox code builds its RegExp in another realm, so `instanceof RegExp` would be false
-    finished = `new RegExp(${JSON.stringify(until.source)}, ${JSON.stringify(until.flags)}).test(location.href)`
-  } else if (typeof until === 'function') {
-    finished = `Boolean((${until.toString()})())`
-  } else {
-    throw new Error('waitForHandoff needs `until` (a URL RegExp or a page function), or a handoff with `manual: true`')
+  if (page.isClosed()) {
+    throw new Error('waitForHandoff: the tab was closed before the step was done.')
   }
-  // a function built from source, not a string predicate: Playwright evals a string on every poll, which a
-  // strict CSP refuses, but compiles a function once
-  const predicate = new Function(
-    `return document.getElementById(${JSON.stringify(HOST_ID)})?.dataset.state || (${finished} && 'done')`,
-  ) as () => string | false
-  const handle = await page.waitForFunction(predicate, undefined, { polling: 500, timeout })
-  if ((await handle.jsonValue()) === 'closed') {
-    await clearHandoff({ page })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onClose = () => {}
+  const outcome = await Promise.race([
+    current.ended.then(() => 'ended' as const),
+    new Promise<'tab-closed'>((resolve) => {
+      onClose = () => resolve('tab-closed')
+      page.once('close', onClose)
+    }),
+    new Promise<'timeout'>((resolve) => {
+      if (timeout > 0) timer = setTimeout(() => resolve('timeout'), timeout)
+    }),
+  ]).finally(() => {
+    clearTimeout(timer)
+    page.off('close', onClose)
+  })
+  if (outcome === 'tab-closed') {
+    throw new Error('waitForHandoff: the tab was closed before the step was done.')
+  }
+  if (outcome === 'timeout') {
+    throw new Error(`waitForHandoff: the user did not press Done within ${timeout}ms. The card is still showing.`)
+  }
+  if (!current.clicked) {
+    throw new Error('waitForHandoff: the handoff ended before the step was done: a new handoff replaced it, or clearHandoff ran.')
+  }
+  // the card animates out from the click on, let it finish
+  await sleep(Math.max(0, current.clicked.at + LEAVE_MS - Date.now()))
+  // a new handoff may already own the page, never clear that one
+  if (handoffs.get(page) === current) await clearHandoff({ page })
+  if (current.clicked.click === 'closed') {
     throw new Error('waitForHandoff: the user closed the Playwriter card without finishing. Ask them in chat what to do.')
   }
-  await showCard({ page, spec: { ...current.spec, done: true } })
-  await sleep(CONFIRM_MS)
-  await clearHandoff({ page })
 }
 
 /** Removes the card and stops showing it again after navigations. */
 export async function clearHandoff({ page }: { page: Page }): Promise<void> {
   const current = handoffs.get(page)
   if (current) {
-    page.off('domcontentloaded', current.rerender)
     handoffs.delete(page)
+    await current.dispose()
   }
   forgetFocusTokens({ page })
-  await evaluateIsolated({
-    target: page,
-    fn: (ids: string[]) => ids.forEach((id) => document.getElementById(id)?.remove()),
+  await inPage({
+    page,
+    fn: (ids) => ids.forEach((id) => document.getElementById(id)?.remove()),
     arg: [HOST_ID, RING_ID],
   }).catch(() => {})
   await clearTarget({ page })
 }
 
 async function clearTarget({ page }: { page: Page }): Promise<void> {
-  await evaluateIsolated({
-    target: page,
-    fn: (attr: string) => document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr)),
+  await inPage({
+    page,
+    fn: (attr) => document.querySelectorAll(`[${attr}]`).forEach((el) => el.removeAttribute(attr)),
     arg: TARGET_ATTR,
   }).catch(() => {})
 }
 
-async function showCard({ page, spec }: { page: Page; spec: CardSpec }): Promise<void> {
-  const arg: RenderArg = {
+/**
+ * Shows the card, shows it again on every new document, and listens for its buttons. A click ends the
+ * handoff here, so a navigation after Done or close does not bring the card back.
+ */
+async function startHandoff({ page, spec }: { page: Page; spec: CardSpec }): Promise<void> {
+  const session = await getCDPSessionForPage({ page })
+  let resolveEnded = () => {}
+  const ended = new Promise<void>((resolve) => {
+    resolveEnded = resolve
+  })
+  const current: ActiveHandoff = {
     spec,
-    hostId: HOST_ID,
-    ringId: RING_ID,
-    targetAttr: TARGET_ATTR,
-    css: CSS,
-    place: PLACE,
-    icon: ICON,
-    check: CHECK,
-    cross: CROSS,
+    binding: `playwriterHandoff${crypto.randomUUID().replaceAll('-', '')}`,
+    ended,
+    dispose: async () => {},
   }
-  const previous = handoffs.get(page)
-  if (previous) {
-    page.off('domcontentloaded', previous.rerender)
+  // Patchright drops the binding on navigation, so every new document gets it again before the card
+  const show = async () => {
+    await session.send('Runtime.addBinding', { name: current.binding, executionContextName: PLAYWRITER_WORLD_NAME })
+    await renderIn({ page, current })
   }
   // a navigation drops the card, so it comes back on every new document until the handoff ends
   const rerender = () => {
-    evaluateIsolated({ target: page, fn: renderCard, arg }).catch(() => {})
+    show().catch(() => {})
   }
-  handoffs.set(page, { spec, rerender })
+  const onBinding = (event: { name: string; payload: string }) => {
+    if (event.name !== current.binding || current.clicked) return
+    const { click } = JSON.parse(event.payload) as { click: Click }
+    current.clicked = { click, at: Date.now() }
+    forgetFocusTokens({ page })
+    void current.dispose()
+  }
+  current.dispose = async () => {
+    resolveEnded()
+    page.off('domcontentloaded', rerender)
+    session.off('Runtime.bindingCalled', onBinding)
+    await session.send('Runtime.removeBinding', { name: current.binding }).catch(() => {})
+  }
+  session.on('Runtime.bindingCalled', onBinding)
+  handoffs.set(page, current)
   page.on('domcontentloaded', rerender)
-  await evaluateIsolated({ target: page, fn: renderCard, arg })
+  // only Playwriter's isolated world gets the binding, page scripts never see it
+  await show()
+}
+
+async function renderIn({ page, current }: { page: Page; current: ActiveHandoff }): Promise<void> {
+  const arg: RenderArg = {
+    spec: current.spec,
+    binding: current.binding,
+    hostId: HOST_ID,
+    ringId: RING_ID,
+    targetAttr: TARGET_ATTR,
+    leaveMs: LEAVE_MS,
+    css: CSS,
+    place: PLACE,
+    icon: ICON,
+    cross: CROSS,
+  }
+  await inPage({ page, fn: renderCard, arg })
 }
 
 interface SvgArt {
@@ -247,13 +304,14 @@ interface SvgArt {
 
 interface RenderArg {
   spec: CardSpec
+  binding: string
   hostId: string
   ringId: string
   targetAttr: string
+  leaveMs: number
   css: string
   place: Record<'corner' | 'spot' | 'ring', Record<string, string>>
   icon: SvgArt
-  check: SvgArt
   cross: SvgArt
 }
 
@@ -283,15 +341,17 @@ function renderCard(arg: RenderArg): void {
   const pin = (node, props: Record<string, string>) => {
     for (const [key, value] of Object.entries(props)) node.style.setProperty(key, value, 'important')
   }
-  const button = ({ cls, label, state }: { cls: string; label: string; state: 'done' | 'closed' }) => {
+  const button = ({ cls, label, click }: { cls: string; label: string; click: 'done' | 'closed' }) => {
     const node = el('button', cls)
     node.type = 'button'
     node.setAttribute('aria-label', label)
     node.addEventListener('click', () => {
-      host.dataset.state = state
-      if (state !== 'closed') return
+      // tells Node the handoff ended, so it stops showing the card after navigations. JSON, because
+      // Playwright's own binding handler parses every payload on the page session
+      globalThis[arg.binding]?.(JSON.stringify({ click }))
       card.classList.add('leaving')
       document.getElementById(arg.ringId)?.remove()
+      setTimeout(() => host.remove(), arg.leaveMs)
     })
     return node
   }
@@ -310,33 +370,21 @@ function renderCard(arg: RenderArg): void {
   root.adoptedStyleSheets = [sheet]
   anchor?.style.setProperty('anchor-name', '--playwriter-handoff')
 
-  const card = el('div', `card ${spot ? 'spot' : 'corner'}${spec.done ? ' done' : ''}`)
+  const card = el('div', `card ${spot ? 'spot' : 'corner'}`)
   card.setAttribute('role', 'status')
   const head = el('div', 'head')
   head.append(el('span', 'app', 'Playwriter'))
-  if (!spec.done) {
-    const close = button({ cls: 'close', label: 'Close', state: 'closed' })
-    close.append(svg(arg.cross, 'cross'))
-    head.append(close)
-  }
-  card.append(svg(arg.icon, 'icon'), head)
-  if (spec.done) {
-    const got = el('div', 'got')
-    got.append(svg(arg.check, 'check'), 'Got it, carrying on.')
-    card.append(got)
-  } else {
-    const foot = el('div', 'foot')
-    foot.append(el('span', 'hint', spec.manual ? "Press Done when finished." : "Continues by itself once you're done."))
-    if (spec.manual) {
-      const done = button({ cls: 'done-button', label: 'Done', state: 'done' })
-      done.textContent = 'Done'
-      foot.append(done)
-    }
-    card.append(el('div', 'ask', spec.message), foot)
-  }
+  const close = button({ cls: 'close', label: 'Close', click: 'closed' })
+  close.append(svg(arg.cross, 'cross'))
+  head.append(close)
+  const foot = el('div', 'foot')
+  const done = button({ cls: 'done-button', label: 'Done', click: 'done' })
+  done.textContent = 'Done'
+  foot.append(el('span', 'hint', 'Press Done when finished.'), done)
+  card.append(svg(arg.icon, 'icon'), head, el('div', 'ask', spec.message), foot)
   root.append(card)
   document.documentElement.appendChild(host)
-  if (spot && !spec.done) {
+  if (spot) {
     const ring = el('playwriter-handoff-ring')
     ring.id = arg.ringId
     pin(ring, arg.place.ring)
@@ -394,7 +442,7 @@ const CSS = `
       --hairline: rgba(255, 255, 255, 0.12); --fill: rgba(120, 120, 128, 0.3); --fill-hover: rgba(120, 120, 128, 0.42);
       --button: #f5f5f7; --button-label: #1d1d1f; } }
   .icon { grid-row: 1 / span 3; width: 28px; height: 28px; margin-top: 2px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.12)); }
-  .icon svg, .check svg, .cross svg { display: block; width: 100%; height: 100%; }
+  .icon svg, .cross svg { display: block; width: 100%; height: 100%; }
   .head { grid-column: 2; display: flex; align-items: center; gap: 8px; height: 20px; }
   .app { flex: 1; font-size: 13px; line-height: 18px; font-weight: 600; letter-spacing: 0; color: var(--secondary); }
   .ask { grid-column: 2; margin-top: 1px; font-weight: 600; overflow-wrap: anywhere; }
@@ -411,11 +459,8 @@ const CSS = `
   .done-button { height: 30px; padding: 0 16px; border-radius: 15px; font: 600 14px/30px ${FONT};
     color: var(--button-label); background: var(--button); }
   .done-button:hover { opacity: 0.86; }
-  .got { grid-column: 2; display: flex; align-items: center; gap: 6px; margin-top: 1px; font-weight: 600; }
-  .check { flex: none; width: 18px; height: 18px; }
   .card.leaving { opacity: 0; transform: scale(0.96); }
   @keyframes enter { from { opacity: 0; transform: translateY(-8px) scale(0.96); } }
-  .card.done { animation: none; }
   @media (prefers-reduced-motion: reduce) { .card { animation: none; transition: opacity 180ms ease; } }
 `
 
@@ -435,24 +480,6 @@ const ICON: SvgArt = {
       {
         fill: '#0a0a0a',
         d: 'M225.732 260.521l52.173 52.152c5.406 5.427 8.098 8.12 11.109 9.37 4.028 1.675 8.543 1.675 12.571 0 3.011-1.25 5.724-3.943 11.109-9.349 5.406-5.406 8.099-8.098 9.349-11.109a16.4 16.4 0 0 0 0-12.571c-1.25-3.011-3.943-5.724-9.349-11.109l-52.173-52.173 15.921-15.943c16.324-16.324 24.465-24.464 22.557-33.241-1.929-8.756-12.762-12.763-34.408-20.734l-72.207-26.606c-43.184-15.9-64.766-23.85-75.896-12.72s-3.18 32.712 12.72 75.896l26.606 72.207c7.971 21.646 11.978 32.479 20.734 34.408 8.755 1.929 16.917-6.233 33.241-22.557z',
-      },
-    ],
-  ],
-}
-
-const CHECK: SvgArt = {
-  viewBox: '0 0 16 16',
-  parts: [
-    ['circle', { cx: '8', cy: '8', r: '8', fill: '#22c55e' }],
-    [
-      'path',
-      {
-        d: 'M4.75 8.25 7 10.5l4.25-4.75',
-        fill: 'none',
-        stroke: '#fff',
-        'stroke-width': '1.6',
-        'stroke-linecap': 'round',
-        'stroke-linejoin': 'round',
       },
     ],
   ],
