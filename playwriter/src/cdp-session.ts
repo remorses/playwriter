@@ -139,7 +139,9 @@ export async function evaluateInPlaywriterWorld<T>({
     worldName: PLAYWRITER_WORLD_NAME,
   })
   const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
-    expression,
+    // TODO: drop the __name stub once tsx stops forcing esbuild keepNames: a relay run with tsx puts __name()
+    // calls inside fn.toString(), and the page has no __name. https://github.com/privatenumber/tsx/issues/113
+    expression: `globalThis.__name ??= (fn) => fn;\n${expression}`,
     contextId: executionContextId,
     returnByValue: true,
     awaitPromise,
