@@ -11,7 +11,7 @@
     <br/>
 </div>
 
-https://github.com/user-attachments/assets/72fe022b-63ce-41f3-a1ff-1107286f5c2b
+https://github.com/user-attachments/assets/e98baac2-66de-413b-afa7-91f967aff1ec
 
 Other browser MCPs spawn a fresh Chrome — no logins, no extensions, instantly flagged by bot detectors, double the memory. Playwriter connects to **your running browser** instead. One Chrome extension, full Playwright API, everything you're already logged into.
 
