@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.0
+
+1. **SDK tabs close themselves when no process uses them**: `connectViaExtension` takes `sessionName` and `idleTimeoutMs`. CLIs that run one process per command reuse one relay session and its tab between runs. `close()` only disconnects, and the relay closes the session's tabs once no process was connected for `idleTimeoutMs`.
+
+   ```ts
+   await using connection = await connectViaExtension({
+     tabGroup: 'shop',
+     sessionName: 'shop', // later processes reuse this session and its tab
+     idleTimeoutMs: 60_000, // the tab closes 60s after the last run
+   })
+   const context = connection.browser.contexts()[0]
+   const page = context.pages().find((p) => p.url() === 'https://shop.example/') ?? (await context.newPage())
+   ```
+
+   Tabs of such a session are visible only to its connections, so other agents cannot use them or keep them open. A relay restart forgets the session and leaves its tabs open. Docs: https://playwriter.dev/docs/sessions#closing-idle-tabs-automatically
+
+2. **`editor.edit()` and `editor.write()` throw on JavaScript syntax errors**, also with `dryRun: true`. Before, they returned `{ success: true }`, the page kept the old code, and `editor.read()` showed the broken code as if it was applied. If the edited script throws while it runs, that error is reported too.
+
+3. **Docs: attach to a hosted Chrome over authenticated CDP** and inspect its existing tabs.
 ## 0.14.0
 
 1. **`handoff` cards always have a Done button, and Done is how the agent resumes**: `handoff` drops the `manual` option and `waitForHandoff` drops `until`. `waitForHandoff` returns when the user presses Done and throws when they close the card. It no longer polls the page, so check the page yourself after it returns.
