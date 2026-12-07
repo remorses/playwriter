@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.15.1
+
+1. **Tabs of `sessionName`/`idleTimeoutMs` sessions keep focus emulation**: the page sees `document.hasFocus()` true and a visible document, so bot checks like Cloudflare's "Just a moment" page finish in the background tab, as they do for other SDK sessions.
 ## 0.15.0
 
 1. **SDK tabs close themselves when no process uses them**: `connectViaExtension` takes `sessionName` and `idleTimeoutMs`. CLIs that run one process per command reuse one relay session and its tab between runs. `close()` only disconnects, and the relay closes the session's tabs once no process was connected for `idleTimeoutMs`.
