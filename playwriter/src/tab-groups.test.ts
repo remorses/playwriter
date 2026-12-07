@@ -14,6 +14,8 @@ import {
   js,
 } from './test-utils.js'
 import { startPlayWriterCDPRelayServer } from './cdp-relay.js'
+import { chromium } from '@xmorse/playwright-core'
+import { getCdpUrl } from './utils.js'
 import './test-declarations.js'
 
 const TEST_PORT = 19972
@@ -472,6 +474,75 @@ describe('Session tab groups', () => {
     })
     const cleaned = await waitForGroups((g) => !g.some((group) => group.title === 'agent-shared'))
     expect(cleaned.some((g) => g.title === 'agent-shared')).toBe(false)
+  }, 60000)
+
+  it('a named idle session outlives disconnects, is reused by name, keeps its tabs private and closes them when idle', async () => {
+    const newNamedSession = async () => {
+      const response = await fetch(`${SERVER_URL}/cli/session/new`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ client: 'sdk', name: 'idle-test', idleTimeoutMs: 1000, tabGroup: 'agent-idle' }),
+      })
+      return (await response.json()) as { id: string; idleTimeoutMs?: number; reused?: boolean }
+    }
+    const connect = (sessionId: string) => {
+      return chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT, sessionId, tabGroup: 'agent-idle' }))
+    }
+
+    const first = await newNamedSession()
+    const firstBrowser = await connect(first.id)
+    const page = await firstBrowser.contexts()[0].newPage()
+    await page.goto('about:blank')
+    await page.evaluate(() => {
+      document.title = 'idle-tab'
+    })
+    await firstBrowser.close()
+
+    // the next process gets the same session and still finds the tab
+    const second = await newNamedSession()
+    const secondBrowser = await connect(second.id)
+    const titles = await Promise.all(secondBrowser.contexts()[0].pages().map((p) => p.title()))
+
+    const otherSession = await fetch(`${SERVER_URL}/cli/session/new`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ tabGroup: 'agent-other' }),
+    }).then(async (response) => ((await response.json()) as { id: string }).id)
+    const otherTitles = await executeCli({
+      sessionId: otherSession,
+      code: js`return JSON.stringify(await Promise.all(context.pages().map((p) => p.title())))`,
+    })
+    await secondBrowser.close()
+
+    expect({
+      sameSession: second.id === first.id,
+      idleTimeoutMs: first.idleTimeoutMs,
+      reused: [first.reused, second.reused],
+      seenByReuse: titles.includes('idle-tab'),
+      seenByOtherSession: otherTitles.text.includes('idle-tab'),
+    }).toMatchInlineSnapshot(`
+      {
+        "idleTimeoutMs": 1000,
+        "reused": [
+          false,
+          true,
+        ],
+        "sameSession": true,
+        "seenByOtherSession": false,
+        "seenByReuse": true,
+      }
+    `)
+
+    const groups = await waitForGroups((g) => !g.some((group) => group.title === 'agent-idle'))
+    expect(groups.some((g) => g.title === 'agent-idle')).toBe(false)
+    const { sessions } = (await fetch(`${SERVER_URL}/cli/sessions`).then((r) => r.json())) as { sessions: Array<{ id: string }> }
+    expect(sessions.some((s) => s.id === first.id)).toBe(false)
+
+    await fetch(`${SERVER_URL}/cli/session/delete`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ sessionId: otherSession, closeCreatedTabs: true }),
+    })
   }, 60000)
 
   it('releasePage leaves the tab open, detached and ungrouped, and hidden from later sessions', async () => {

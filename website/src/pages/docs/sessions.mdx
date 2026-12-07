@@ -185,6 +185,31 @@ const page = b.browser.contexts()[0].pages().findLast((p) => p.url() === 'https:
 
 Match tabs by their **exact** url, never `startsWith` or `includes`. `context.pages()` lists every Playwriter tab, also tabs other sessions opened for unrelated work (a download tab, a song page), and a loose match picks one of those.
 
+### Closing idle tabs automatically
+
+CLIs that run one short process per command can keep their tab between runs and still never leave it open. Pass `sessionName` and `idleTimeoutMs`:
+
+```ts
+await using connection = await connectViaExtension({
+  tabGroup: 'shop',
+  sessionName: 'shop', // later processes reuse this relay session
+  idleTimeoutMs: 60_000, // closed 60s after the last process disconnects
+})
+const context = connection.browser.contexts()[0]
+const page = context.pages().find((p) => p.url() === 'https://shop.example/') ?? (await context.newPage())
+```
+
+```
+run 1 ──▶ session/new name=shop ──▶ new session, opens tab ──▶ close(): disconnect only
+run 2 ──▶ session/new name=shop ──▶ same session, same tab   ──▶ close(): disconnect only
+          60s with no connection ──▶ relay closes the session's tabs and deletes it
+```
+
+- `close()` only disconnects. The relay keeps the session and its tabs while any process is connected, and deletes both once nothing was connected for `idleTimeoutMs` (minimum 1000).
+- Tabs of a session with `idleTimeoutMs` are **private**: only connections to that session see them, so other agents cannot use them or keep them open.
+- `sessionName` needs `idleTimeoutMs`, and `idleTimeoutMs` cannot be combined with `closeTabsOnEnd`.
+- A relay restart forgets the session, so its tabs stay open. Relays older than this feature ignore both options: `close()` then deletes the session and closes its tabs.
+
 ### Sharing one tab between processes
 
 Scripts that only call `fetch` inside a signed-in site can share **one tab** instead of each loading the site again. Two rules make it safe:

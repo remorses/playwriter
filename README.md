@@ -114,7 +114,7 @@ await using page = await connection.browser.contexts()[0].newPage()
 await page.goto('https://example.com')
 ```
 
-`tabGroupColor` is typed as Chrome's tab group colors. `await using` calls `close()` at scope end: it disconnects CDP and deletes the session. It does **not** close tabs: close every tab your script opens with `await using page` or `page.close()`. Pass `closeTabsOnEnd: true` to make `close()` also close the tabs this connection opened (never other sessions' tabs). Without `await using`, call `await connection.close()` in `finally`.
+`tabGroupColor` is typed as Chrome's tab group colors. `await using` calls `close()` at scope end: it disconnects CDP and deletes the session. It does **not** close tabs: close every tab your script opens with `await using page` or `page.close()`. Pass `closeTabsOnEnd: true` to make `close()` also close the tabs this connection opened (never other sessions' tabs). Pass `sessionName` and `idleTimeoutMs` to let later processes reuse the session and its tabs; the relay closes them after that long with no connection. Without `await using`, call `await connection.close()` in `finally`.
 
 A tab you do not close stays open, so a later process can reuse it:
 

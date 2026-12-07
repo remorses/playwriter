@@ -461,6 +461,12 @@ export type CreatedRelaySession = {
   ownershipKey?: string
   tabGroup?: string | null
   tabGroupColor?: TabGroupColor | null
+  /** Missing on relays without named sessions */
+  name?: string
+  /** Missing on relays without idle sessions: delete the session yourself */
+  idleTimeoutMs?: number
+  /** An earlier process created this named session */
+  reused?: boolean
 }
 
 export type PlaywriterBrowserConnection = {
@@ -530,6 +536,8 @@ export async function createRelaySession({
   tabGroup,
   tabGroupColor,
   patchright,
+  name,
+  idleTimeoutMs,
 }: {
   port?: number
   /** ExtensionBrowser.id. Required when more than one browser is connected. */
@@ -537,11 +545,15 @@ export async function createRelaySession({
   tabGroup?: string
   tabGroupColor?: TabGroupColor
   patchright?: boolean
+  /** Reuse the live session with this name instead of creating one. Its tabs are private to it. */
+  name?: string
+  /** The relay deletes the session and closes its tabs after this long with no connected client. */
+  idleTimeoutMs?: number
 } = {}): Promise<CreatedRelaySession> {
   const response = await fetch(`http://127.0.0.1:${port}/cli/session/new`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ extensionId: browserId, tabGroup, tabGroupColor, patchright, client: 'sdk' }),
+    body: JSON.stringify({ extensionId: browserId, tabGroup, tabGroupColor, patchright, name, idleTimeoutMs, client: 'sdk' }),
   })
   const result = (await response.json()) as CreatedRelaySession & { error?: string }
   if (!response.ok) {
@@ -588,6 +600,8 @@ export async function connectViaExtension({
   tabGroupColor,
   patchright = false,
   closeTabsOnEnd = false,
+  sessionName,
+  idleTimeoutMs,
   logger,
 }: {
   port?: number
@@ -597,6 +611,17 @@ export async function connectViaExtension({
    * or `page.close()`, so tabs shared with other processes are never closed behind their back.
    */
   closeTabsOnEnd?: boolean
+  /**
+   * Reuse the relay session with this name, so a tab an earlier process left open is still there.
+   * Needs idleTimeoutMs.
+   */
+  sessionName?: string
+  /**
+   * Keep the session after close(). The relay deletes it and closes its tabs once no process
+   * was connected to it for this long. Minimum 1000. Its tabs are visible only to its connections.
+   * Cannot be combined with closeTabsOnEnd.
+   */
+  idleTimeoutMs?: number
   /**
    * Pick which browser to use when the extension runs in more than one browser
    * or profile. Return one item of the array. Called even with a single browser.
@@ -635,7 +660,25 @@ export async function connectViaExtension({
     return browsers[0]
   })()
 
-  const session = await createRelaySession({ port, browserId: selected.id, tabGroup, tabGroupColor, patchright })
+  if (sessionName !== undefined && idleTimeoutMs === undefined) {
+    throw new Error('sessionName needs idleTimeoutMs: close() would delete a session other processes reuse')
+  }
+  if (closeTabsOnEnd && idleTimeoutMs !== undefined) {
+    throw new Error('Pass closeTabsOnEnd or idleTimeoutMs, not both: with idleTimeoutMs the relay closes the tabs later')
+  }
+  const session = await createRelaySession({
+    port,
+    browserId: selected.id,
+    tabGroup,
+    tabGroupColor,
+    patchright,
+    name: sessionName,
+    idleTimeoutMs,
+  })
+  // The relay deletes idle sessions itself. Old relays don't echo idleTimeoutMs: delete on close
+  // as before, and close the tabs then, so they never stay open forever.
+  const relayDeletesSession = idleTimeoutMs !== undefined && session.idleTimeoutMs === idleTimeoutMs
+  const closeCreatedTabs = closeTabsOnEnd || (idleTimeoutMs !== undefined && !relayDeletesSession)
   const chromium = await getChromium({ patchright })
   const browser = await chromium
     .connectOverCDP(
@@ -649,7 +692,10 @@ export async function connectViaExtension({
       }),
     )
     .catch(async (cause) => {
-      await deleteRelaySession({ port, sessionId: session.id }).catch(() => undefined)
+      // A reused session belongs to other processes too; an idle one deletes itself
+      if (!relayDeletesSession) {
+        await deleteRelaySession({ port, sessionId: session.id }).catch(() => undefined)
+      }
       throw cause
     })
 
@@ -660,10 +706,13 @@ export async function connectViaExtension({
   const close = () => {
     closing ??= (async () => {
       await browser.close().catch(() => undefined)
+      if (relayDeletesSession) {
+        return
+      }
       const { warning } = await deleteRelaySession({
         port,
         sessionId: session.id,
-        closeCreatedTabs: closeTabsOnEnd,
+        closeCreatedTabs,
         ownershipKey: session.ownershipKey,
       })
       if (warning && logger) {
