@@ -504,6 +504,7 @@ Writing to any other path (e.g. `~/Downloads`, `~/Desktop`) throws `EPERM: opera
 - **Multiple calls while exploring**: use multiple execute calls to learn a new page - helps understand intermediate state and isolate which action failed. Once a flow is known, run it in one call (see "batching")
 - **Never close**: never call `browser.close()` or `context.close()`. Only close pages you created or if user asks
 - **No bringToFront**: never call it unless the user asks, it steals focus and you can interact with background pages. For a sign-in, 2FA code, captcha or approval, call `handoff`, send its link in chat and wait for the page to show it's done
+- **Focus only during execute**: `document.hasFocus()`, `requestAnimationFrame` and rendering of background tabs work only while an execute runs. Wait for results in the same execute
 - **Click before keyboard input in extension mode.** Call `click()` on the target field immediately before `fill()` or `keyboard` methods. CDP sends keyboard input to the browser's OS-focused surface, so DOM focus and `bringToFront()` can still leave text in Chrome's omnibox.
 - **Check state after actions**: always verify page state after clicking/submitting (see next section)
 - **Verification pages**: when a navigation lands on a verification or block page, execute prints a `[WARNING]` and already waited for checks that clear by themselves. Never reload or retry in a loop; hand it to the user with `handoff`, or stop on a block.
