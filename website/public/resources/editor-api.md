@@ -135,7 +135,7 @@ export declare class Editor {
      * @param options.oldString - Exact string to find and replace
      * @param options.newString - Replacement string
      * @param options.dryRun - If true, validate without applying (default false)
-     * @returns Result with success status
+     * @returns Result with success status. Throws on a JS syntax error, also with dryRun
      *
      * @example
      * ```ts
@@ -161,6 +161,7 @@ export declare class Editor {
         dryRun?: boolean;
     }): Promise<EditResult>;
     private setSource;
+    private reexecuteScript;
     /**
      * Searches for a regex across all scripts and stylesheets.
      * Like Claude Code's Grep tool - returns matching lines with context.
@@ -200,6 +201,7 @@ export declare class Editor {
      * @param options.url - Script or stylesheet URL (inline scripts have `inline://{id}` URLs)
      * @param options.content - New content
      * @param options.dryRun - If true, validate without applying (default false, only works for JS)
+     * @returns Result with success status. Throws on a JS syntax error, also with dryRun
      */
     write({ url, content, dryRun, }: {
         url: string;

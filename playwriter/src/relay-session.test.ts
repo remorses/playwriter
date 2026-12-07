@@ -935,6 +935,11 @@ describe('CDP Session Tests', () => {
     expect(content).toContain('greetUser')
     expect(totalLines).toBeGreaterThan(0)
 
+    const brokenEdit = { url: match.url, oldString: "return 'Hello, ' + name;", newString: "return 'Hello, ' +;" }
+    await expect(editor.edit({ ...brokenEdit, dryRun: true })).rejects.toThrow(/Compile error: SyntaxError/)
+    await expect(editor.edit(brokenEdit)).rejects.toThrow(/Compile error: SyntaxError/)
+    expect((await editor.read({ url: match.url })).content).toContain(brokenEdit.oldString)
+
     await editor.edit({
       url: match.url,
       oldString: "console.log('Hello, ' + name);",

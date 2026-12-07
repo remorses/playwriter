@@ -1,3 +1,4 @@
+import type { Protocol } from 'devtools-protocol'
 import type { ICDPSession } from './cdp-session.js'
 
 export interface ReadResult {
@@ -16,6 +17,11 @@ export interface SearchMatch {
 export interface EditResult {
   success: boolean
   stackChanged?: boolean
+}
+
+function formatException(details: Protocol.Runtime.ExceptionDetails): string {
+  const message = details.exception?.description?.split('\n')[0] ?? details.text
+  return `${message} (line ${details.lineNumber + 1}, column ${details.columnNumber + 1})`
 }
 
 /**
@@ -245,7 +251,7 @@ export class Editor {
    * @param options.oldString - Exact string to find and replace
    * @param options.newString - Replacement string
    * @param options.dryRun - If true, validate without applying (default false)
-   * @returns Result with success status
+   * @returns Result with success status. Throws on a JS syntax error, also with dryRun
    *
    * @example
    * ```ts
@@ -304,43 +310,67 @@ export class Editor {
       return { success: true }
     }
 
-    // Chrome deprecated Debugger.setScriptSource in Chrome 142+ (Feb 2026)
-    // Use Runtime.evaluate as fallback to re-execute the modified script
-    // This works for scripts that define functions at global scope
+    // Chrome removed Debugger.setScriptSource in Chrome 142+ (Feb 2026), it now always throws.
+    // The fallback re-executes the modified script, which works for functions defined at global scope.
+    let response: Protocol.Debugger.SetScriptSourceResponse
     try {
-      const response = await this.cdp.send('Debugger.setScriptSource', {
+      response = await this.cdp.send('Debugger.setScriptSource', {
         scriptId: id.scriptId,
         scriptSource: content,
         dryRun,
       })
-      if (!dryRun) {
-        this.sourceCache.set(id.scriptId, content)
-      }
-      return { success: true, stackChanged: response.stackChanged }
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error)
-      // Check if setScriptSource is deprecated/unavailable
-      if (errorMessage.includes('setScriptSource') || errorMessage.includes('-32000')) {
-        if (dryRun) {
-          // For dry run, just validate the syntax by parsing
-          await this.cdp.send('Runtime.compileScript', {
-            expression: content,
-            sourceURL: 'dry-run-validation',
-            persistScript: false,
-          })
-          return { success: true }
-        }
-
-        // Re-execute the entire script to override global functions
-        await this.cdp.send('Runtime.evaluate', {
-          expression: content,
-          returnByValue: false,
-        })
-        this.sourceCache.set(id.scriptId, content)
-        return { success: true, stackChanged: true }
+      if (!errorMessage.includes('setScriptSource') && !errorMessage.includes('-32000')) {
+        throw error
       }
-      throw error
+      return this.reexecuteScript({ scriptId: id.scriptId, content, dryRun })
     }
+    // CDP reports compile errors and blocked live edits in the result, not as a thrown error
+    if (response.exceptionDetails) {
+      throw new Error(`Compile error: ${formatException(response.exceptionDetails)}`)
+    }
+    if (response.status && response.status !== 'Ok') {
+      throw new Error(`Live edit failed: ${response.status}`)
+    }
+    if (!dryRun) {
+      this.sourceCache.set(id.scriptId, content)
+    }
+    return { success: true, stackChanged: response.stackChanged }
+  }
+
+  private async reexecuteScript({
+    scriptId,
+    content,
+    dryRun,
+  }: {
+    scriptId: string
+    content: string
+    dryRun: boolean
+  }): Promise<EditResult> {
+    // Compile first so a syntax error throws before any of the new code runs
+    const compiled = await this.cdp.send('Runtime.compileScript', {
+      expression: content,
+      sourceURL: 'playwriter-compile-check',
+      persistScript: false,
+    })
+    if (compiled.exceptionDetails) {
+      throw new Error(`Compile error: ${formatException(compiled.exceptionDetails)}`)
+    }
+    if (dryRun) {
+      return { success: true }
+    }
+    const evaluated = await this.cdp.send('Runtime.evaluate', {
+      expression: content,
+      returnByValue: false,
+    })
+    if (evaluated.exceptionDetails) {
+      throw new Error(
+        `Edited script threw while running, code before the error already ran: ${formatException(evaluated.exceptionDetails)}`,
+      )
+    }
+    this.sourceCache.set(scriptId, content)
+    return { success: true, stackChanged: true }
   }
 
   /**
@@ -409,6 +439,7 @@ export class Editor {
    * @param options.url - Script or stylesheet URL (inline scripts have `inline://{id}` URLs)
    * @param options.content - New content
    * @param options.dryRun - If true, validate without applying (default false, only works for JS)
+   * @returns Result with success status. Throws on a JS syntax error, also with dryRun
    */
   async write({
     url,
