@@ -513,6 +513,8 @@ export async function startPlayWriterCDPRelayServer({
   }
   // SDK sessions: scripts in several processes may share one tab (skill.md), so their tabs are never private
   const sharedTabSessionIds = new Set<string>()
+  // SDK sessions never run executes, so Playwright keeps its own focus emulation instead of the relay's
+  const sdkSessionIds = new Set<string>()
 
   // Sessions with idleTimeoutMs outlive the process that created them. Later processes reuse a named
   // one, and the relay deletes it and closes its tabs once no client was connected for idleTimeoutMs.
@@ -907,7 +909,7 @@ export async function startPlayWriterCDPRelayServer({
       throw new Error(`Tab ${commandTarget.targetId} belongs to another Playwriter session`)
     }
     // CLI sessions: the relay owns focus emulation, so drop Playwright's own setting
-    const focusSessionId = client?.sessionId && !sharedTabSessionIds.has(client.sessionId) ? client.sessionId : undefined
+    const focusSessionId = client?.sessionId && !sdkSessionIds.has(client.sessionId) ? client.sessionId : undefined
     if (!focusSessionId && clientId && resolvedExtensionId && commandTarget && method === 'Emulation.setFocusEmulationEnabled') {
       const key = `${resolvedExtensionId}\0${commandTarget.sessionId}`
       const holders = persistentFocus.get(key) ?? new Set<string>()
@@ -3277,6 +3279,9 @@ export async function startPlayWriterCDPRelayServer({
       return c.json({ error: 'name and idleTimeoutMs only work for extension sessions' }, 400)
     }
     const sessionId = allocateSessionId()
+    if (body.client === 'sdk') {
+      sdkSessionIds.add(sessionId)
+    }
     // Named and idle sessions keep their tabs private: the idle timer only sees the session's own clients
     if (body.client === 'sdk' && !sessionName && idleTimeoutMs === undefined) {
       sharedTabSessionIds.add(sessionId)
