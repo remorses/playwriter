@@ -393,13 +393,15 @@ export async function startPlayWriterCDPRelayServer({
   }) {
     const messageToSend = source === 'server' && 'method' in message ? { ...message, __serverGenerated: true } : message
 
-    logCdpJson({
-      timestamp: new Date().toISOString(),
-      direction: 'to-playwright',
-      clientId,
-      source,
-      message: messageToSend,
-    })
+    if (!('method' in message && NOISY_LOG_EVENTS.has(message.method))) {
+      logCdpJson({
+        timestamp: new Date().toISOString(),
+        direction: 'to-playwright',
+        clientId,
+        source,
+        message: messageToSend,
+      })
+    }
 
     if ('method' in message) {
       logCdpMessage({
