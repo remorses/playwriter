@@ -501,7 +501,7 @@ Writing to any other path (e.g. `~/Downloads`, `~/Desktop`) throws `EPERM: opera
 ## rules
 
 - **Initialize state.page first**: see "working with pages". There is no default `page`. At the start of a task, assign `state.page` (a new tab, or the tab the user pointed to) and use `state.page` for all automation steps.
-- **One tab per site, pages one at a time**: never open many tabs of the same site in parallel, it looks like a bot to the site and can get the user's account blocked (see "batching")
+- **Sequential on production sites**: load pages one at a time, at most two tabs of the same site in parallel. Bursts of parallel page loads look like a bot and can get the user's account blocked (see "batching")
 - **Multiple calls while exploring**: use multiple execute calls to learn a new page - helps understand intermediate state and isolate which action failed. Once a flow is known, run it in one call (see "batching")
 - **Never close**: never call `browser.close()` or `context.close()`. Only close pages you created or if user asks
 - **No bringToFront**: never call it unless the user asks, it steals focus and you can interact with background pages. For a sign-in, 2FA code, captcha or approval, call `handoff`, send its link in chat and wait for the page to show it's done
@@ -571,7 +571,7 @@ Use `getLatestLogs({ page: state.page, sinceLastCall: true })` after every actio
 
 Observe → act → observe is for exploring. Each execute call costs a model turn, so once a flow is known (selectors found, steps work), do the whole flow in one call.
 
-**Never open many tabs of the same site in parallel.** The user's real browser and account do the requests, so bursts of parallel page loads (5 tabs of Amazon or AliExpress at once, dozens of searches in a row) look like a bot and get the user's account captchas, blocks or bans. Visit the pages **one at a time in one tab**, with a short random pause between them, and stop at the first captcha or block page:
+**Never open many tabs of the same site in parallel.** The user's real browser and account do the requests, so bursts of parallel page loads (5 tabs of Amazon or AliExpress at once, dozens of searches in a row) look like a bot and get the user's account captchas, blocks or bans. Visit the pages **one at a time in one tab** (at most two tabs of the same site at once), with a short random pause between them, and stop at the first captcha or block page:
 
 ```js
 const urls = ['https://shop.com/p/1', 'https://shop.com/p/2']
@@ -587,7 +587,7 @@ for (const url of urls) {
 console.log(results)
 ```
 
-Open only the pages you need: search with specific queries, and read the result list before you open product pages. Run different sites in parallel only when it saves real time, with at most one tab per site.
+Open only the pages you need: search with specific queries, and read the result list before you open product pages. Production sites with bot detection (Amazon, AliExpress, eBay, Google, social networks) get this treatment always. Parallel tabs are fine for localhost and the user's own sites.
 
 ## common mistakes to avoid
 
