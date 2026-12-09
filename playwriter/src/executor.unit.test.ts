@@ -6,7 +6,32 @@ import {
   formatConsoleLogs,
   boundExecuteOutput,
   searchSnapshot,
+  crowdedSites,
 } from './executor.js'
+
+describe('crowdedSites', () => {
+  it('counts tabs per remote site and skips local hosts', () => {
+    const urls = [
+      'https://www.amazon.it/s?k=a',
+      'https://amazon.it/dp/1',
+      'https://www.amazon.it/dp/2',
+      'https://it.aliexpress.com/w/a.html',
+      'https://it.aliexpress.com/w/b.html',
+      'http://localhost:3000/a',
+      'http://localhost:3000/b',
+      'http://192.168.1.5/c',
+      'about:blank',
+    ]
+    expect(crowdedSites({ urls })).toMatchInlineSnapshot(`
+      [
+        {
+          "host": "amazon.it",
+          "tabs": 3,
+        },
+      ]
+    `)
+  })
+})
 
 describe('searchSnapshot', () => {
   const snapshot = Array.from({ length: 40 }, (_, i) => `- button "Item ${i}"`).join('\n')

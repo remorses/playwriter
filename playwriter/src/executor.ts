@@ -304,6 +304,42 @@ function isDisconnectionError(error: Error): boolean {
 const MAX_LOGS_PER_PAGE = 5000
 // Sum of page.waitForTimeout() in one execute call above which we suggest real waits
 const FIXED_WAIT_WARNING_MS = 3000
+// Tabs of one remote site loaded in one execute call above which we warn about bot detection
+const MAX_TABS_PER_SITE = 2
+
+function remoteSiteHost(url: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null
+  }
+  const host = parsed.hostname.replace(/^www\./, '')
+  const isLocal =
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === '[::1]' ||
+    /^(127|10)\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  return isLocal ? null : host
+}
+
+/** Remote sites loaded in more than MAX_TABS_PER_SITE tabs, from the last URL of each navigated tab. */
+export function crowdedSites({ urls }: { urls: string[] }): Array<{ host: string; tabs: number }> {
+  const counts = new Map<string, number>()
+  for (const url of urls) {
+    const host = remoteSiteHost(url)
+    if (host) {
+      counts.set(host, (counts.get(host) ?? 0) + 1)
+    }
+  }
+  return [...counts].filter(([, tabs]) => tabs > MAX_TABS_PER_SITE).map(([host, tabs]) => ({ host, tabs }))
+}
 
 const ALLOWED_MODULES = new Set([
   'path',
@@ -2271,8 +2307,13 @@ export class PlaywrightExecutor {
             'or Promise.all([page.waitForResponse(...), button.click()]).',
         )
       }
+      for (const { host, tabs } of crowdedSites({ urls: [...this.navigatedPages].map((page) => page.url()) })) {
+        this.enqueueWarning(
+          `This call loaded ${host} in ${tabs} tabs. Sites with bot detection flag bursts of tabs and can block the user's account. ` +
+            `Reuse one tab and load pages one at a time, at most ${MAX_TABS_PER_SITE} tabs per site.`,
+        )
+      }
       await this.reportBotChallenges({ pages: this.navigatedPages, deadline: challengeDeadline(), signal })
-
       const responseText = boundExecuteOutput({
         before: this.flushOutputForScope(outputScope) + formatConsoleLogs({ logs: consoleLogs }),
         after: returnText,
