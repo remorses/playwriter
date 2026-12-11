@@ -1,3 +1,4 @@
+import { isCdpLogEnabled } from './cdp-log.js'
 import { defaultSessionCounterPath, startPlayWriterCDPRelayServer, type RelayServer } from './cdp-relay.js'
 import { createFileLogger } from './create-logger.js'
 import { installProcessGuard } from './process-guard.js'
@@ -54,7 +55,11 @@ export async function startServer({
 
   console.log('CDP Relay Server running. Press Ctrl+C to stop.')
   console.log('Logs are being written to:', logger.logFilePath)
-  console.log('CDP logs are being written to:', LOG_CDP_FILE_PATH)
+  console.log(
+    isCdpLogEnabled()
+      ? `CDP logs are being written to: ${LOG_CDP_FILE_PATH}`
+      : 'CDP logs are disabled (PLAYWRITER_CDP_LOG=0)',
+  )
 
   startRelayTelemetry()
 
