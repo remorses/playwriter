@@ -72,4 +72,13 @@ describe('Editor.edit', () => {
     const { content } = await editor.read({ url: CSS_URL })
     expect(content).toContain('"$$ $&"')
   })
+
+  test('does not change a stylesheet on dryRun', async () => {
+    const { editor, written } = createEditor({ js: '', css: 'a { color: red }' })
+
+    const result = await editor.edit({ url: CSS_URL, oldString: 'red', newString: 'blue', dryRun: true })
+
+    expect(result).toEqual({ success: true })
+    expect(written[CSS_URL]).toBeUndefined()
+  })
 })
