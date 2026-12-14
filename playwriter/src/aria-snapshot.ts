@@ -4,6 +4,7 @@
 import type { Page, Locator, ElementHandle, Frame, FrameLocator } from '@xmorse/playwright-core'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Protocol } from 'devtools-protocol'
@@ -1694,12 +1695,15 @@ export async function screenshotWithAccessibilityLabels({
   page,
   locator,
   interactiveOnly = true,
+  outputDir = os.tmpdir(),
   collector,
   logger,
 }: {
   page: Page
   locator?: Locator
   interactiveOnly?: boolean
+  /** Absolute folder for the png. The relay cwd is not the session cwd */
+  outputDir?: string
   collector: ScreenshotResult[]
   logger?: { info?: (...args: unknown[]) => void; error?: (...args: unknown[]) => void }
 }): Promise<{ refToLocator: Map<string, string> }> {
@@ -1715,12 +1719,8 @@ export async function screenshotWithAccessibilityLabels({
   const random = Math.random().toString(36).slice(2, 6)
   const filename = `playwriter-screenshot-${timestamp}-${random}.png`
 
-  // Use ./tmp folder (gitignored) instead of system temp
-  const tmpDir = path.join(process.cwd(), 'tmp')
-  if (!fs.existsSync(tmpDir)) {
-    fs.mkdirSync(tmpDir, { recursive: true })
-  }
-  const screenshotPath = path.join(tmpDir, filename)
+  fs.mkdirSync(outputDir, { recursive: true })
+  const screenshotPath = path.join(outputDir, filename)
 
   // Get viewport size to clip screenshot to visible area
   const viewport = await evaluateIsolated({

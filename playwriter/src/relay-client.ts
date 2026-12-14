@@ -4,6 +4,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pc from 'picocolors'
@@ -430,7 +431,10 @@ async function ensureRelayServerImpl(options: EnsureRelayServerOptions = {}): Pr
     ? path.resolve(__dirname, './start-relay-server.ts')
     : path.resolve(__dirname, './start-relay-server.js')
 
+  // The relay outlives the caller, whose cwd (often a git worktree) may be deleted later.
+  // With a deleted cwd, Node's relative fs.promises.mkdir({ recursive }) never settles (#156).
   const serverProcess = spawn(isRunningFromSource ? 'tsx' : process.execPath, [scriptPath], {
+    cwd: os.homedir(),
     detached: true,
     stdio: 'ignore',
     env: { ...process.env, ...additionalEnv },

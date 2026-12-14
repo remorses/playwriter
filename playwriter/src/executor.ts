@@ -729,11 +729,10 @@ export class PlaywrightExecutor {
     this.enableCloudScope = options.enableCloudScope ?? false
     this.cloudAuth = options.cloudAuth
     this.patchright = options.patchright ?? false
-    // ScopedFS expects an array of allowed directories. If cwd is provided, use it; otherwise use defaults.
-    this.scopedFs = new ScopedFS(
-      this.sessionCwd ? [this.sessionCwd, '/tmp', os.tmpdir()] : undefined,
-      this.sessionCwd || undefined,
-    )
+    // Without a session cwd, scope fs to temp dirs only, never to the relay cwd (the home directory).
+    this.scopedFs = this.sessionCwd
+      ? new ScopedFS([this.sessionCwd, '/tmp', os.tmpdir()], this.sessionCwd)
+      : new ScopedFS(['/tmp', os.tmpdir()], os.tmpdir())
     this.sandboxedRequire = this.createSandboxedRequire(require)
     this.ghostCursorController = new GhostCursorController({
       logger: {
@@ -1930,6 +1929,7 @@ export class PlaywrightExecutor {
         const targetPage = resolveSandboxPage({ helper: 'screenshotWithAccessibilityLabels', page: options?.page })
         const { refToLocator } = await screenshotWithAccessibilityLabels({
           ...options,
+          outputDir: this.sessionCwd ? path.join(this.sessionCwd, 'tmp') : os.tmpdir(),
           collector: screenshotCollector,
           logger: {
             info: (...args) => {
@@ -2192,7 +2192,7 @@ export class PlaywrightExecutor {
         //   Object.getOwnPropertyDescriptor(process, 'getBuiltinModule').value() bypasses get trap
         process: new Proxy(process, {
           get(target, prop, receiver) {
-            if (prop === 'cwd') return () => self.sessionCwd || target.cwd()
+            if (prop === 'cwd') return () => self.sessionCwd || os.tmpdir()
             if (prop === 'exit') return () => { throw new Error('process.exit() is not allowed in the sandbox') }
             if (prop === 'chdir') return () => { throw new Error('process.chdir() is not allowed in the sandbox, use a new session with a different cwd instead') }
             if (prop === 'getBuiltinModule') return sandboxedGetBuiltinModule
@@ -2219,7 +2219,7 @@ export class PlaywrightExecutor {
         `Object.defineProperty(globalThis, 'page', { get() { throw new Error(${JSON.stringify(PAGE_GLOBAL_REMOVED_ERROR)}) } })`,
         vmContext,
       )
-      const sandboxEntryPath = path.join(this.sessionCwd || process.cwd(), SANDBOX_FILENAME)
+      const sandboxEntryPath = path.join(this.sessionCwd || os.tmpdir(), SANDBOX_FILENAME)
       const autoReturnExpr = getAutoReturnExpression(code)
       const wrappedCode = autoReturnExpr !== null
         ? `(async () => { return await (${autoReturnExpr}) })()`
