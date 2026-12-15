@@ -477,6 +477,8 @@ export interface ExecutorOptions {
   cloudAuth?: CloudAuth
   /** Connect with Patchright instead of Playwright. The relay also humanizes this connection's input. */
   patchright?: boolean
+  /** Called when handoff() gives a tab to the user. The relay then never closes it as idle. */
+  onHandoff?: (options: { targetId: string }) => void
 }
 
 function isRegExp(value: any): value is RegExp {
@@ -709,6 +711,7 @@ export class PlaywrightExecutor {
   private enableCloudScope: boolean
   private cloudAuth: CloudAuth | undefined
   private patchright: boolean
+  private onHandoff?: ExecutorOptions['onHandoff']
   /** Last minute bucket for which a cloud timeout warning was enqueued (dedup) */
   private lastCloudTimeoutWarningMinute: number | null = null
 
@@ -729,6 +732,7 @@ export class PlaywrightExecutor {
     this.enableCloudScope = options.enableCloudScope ?? false
     this.cloudAuth = options.cloudAuth
     this.patchright = options.patchright ?? false
+    this.onHandoff = options.onHandoff
     // Without a session cwd, scope fs to temp dirs only, never to the relay cwd (the home directory).
     this.scopedFs = this.sessionCwd
       ? new ScopedFS([this.sessionCwd, '/tmp', os.tmpdir()], this.sessionCwd)
@@ -2122,7 +2126,10 @@ export class PlaywrightExecutor {
           hide: hideGhostCursor,
         },
         handoff: async (options: HandoffOptions) => {
-          resolveSandboxPage({ helper: 'handoff', page: options?.page })
+          const targetId = resolveSandboxPage({ helper: 'handoff', page: options?.page }).targetId()
+          if (targetId) {
+            this.onHandoff?.({ targetId })
+          }
           const { host = '127.0.0.1', port = 19988 } = this.cdpConfig
           // a readable name for the chat link: Chrome, Firefox and macOS resolve *.localhost to loopback
           const isLocal = ['127.0.0.1', 'localhost'].includes(host)
@@ -2498,10 +2505,16 @@ export class ExecutorManager {
   private executors = new Map<string, PlaywrightExecutor>()
   private cdpConfig: CdpConfig | ((sessionId: string) => CdpConfig)
   private logger: ExecutorLogger
+  private onHandoff?: ExecutorOptions['onHandoff']
 
-  constructor(options: { cdpConfig: CdpConfig | ((sessionId: string) => CdpConfig); logger?: ExecutorLogger }) {
+  constructor(options: {
+    cdpConfig: CdpConfig | ((sessionId: string) => CdpConfig)
+    logger?: ExecutorLogger
+    onHandoff?: ExecutorOptions['onHandoff']
+  }) {
     this.cdpConfig = options.cdpConfig
     this.logger = options.logger || { log: console.log, error: console.error }
+    this.onHandoff = options.onHandoff
   }
 
   getExecutor(options: {
@@ -2551,6 +2564,7 @@ export class ExecutorManager {
         enableCloudScope: options.enableCloudScope,
         cloudAuth: options.cloudAuth,
         patchright: options.patchright,
+        onHandoff: this.onHandoff,
       })
       this.executors.set(sessionId, executor)
     }

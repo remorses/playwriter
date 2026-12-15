@@ -307,6 +307,8 @@ if the problem was in the ws server you can restart that yourself killing proces
 
 we maintain a fork of playwright-core at `./playwright` as a git submodule. this allows us to expose frame-level CDP access (targetId/sessionId) that upstream playwright doesn't provide.
 
+ALWAYS think first whether a feature or fix is cleaner as a change to the Playwright fork: a new option or method on the real Playwright API (for example `context.newPage({ ... })`) instead of a parallel playwriter helper, wrapper, or workaround around Playwright. prefer the fork when it gives a simpler API or a more elegant architecture. remember the cost: the same change must go to `patchright-playwriter`, and both packages publish before `playwriter`.
+
 relevant files are located in paths like playwright/packages/playwright-core/src/client/page.ts
 
 ignore everything that is outside of playwright/packages/playwright-core in the playwright submodule, it is unused

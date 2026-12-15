@@ -557,7 +557,8 @@ export async function startPlayWriterCDPRelayServer({
       logger?.log(pc.yellow(`[session ${sessionId}] No client for ${idle.idleTimeoutMs}ms, deleting it and closing its tabs`))
       // Forget first, so a session/new arriving while tabs close creates a fresh session
       forgetSession(sessionId)
-      closeLibTabs({ sessionId, targetIds: [...idle.libTabs] })
+      const extensionId = executorManager?.getSession(sessionId)?.getSessionMetadata().extensionId
+      closeTabs({ extensionId, targetIds: [...idle.libTabs] })
         .then(() => deleteSession({ sessionId, closeCreatedTabs: false }))
         .catch((error) => {
           logger?.error(`[session ${sessionId}] Idle delete failed:`, error)
@@ -579,8 +580,7 @@ export async function startPlayWriterCDPRelayServer({
   }
 
   // Tabs dragged out of the group are detached, so they are no longer connected and stay open
-  async function closeLibTabs({ sessionId, targetIds }: { sessionId: string; targetIds: string[] }) {
-    const extensionId = executorManager?.getSession(sessionId)?.getSessionMetadata().extensionId
+  async function closeTabs({ extensionId, targetIds }: { extensionId?: string | null; targetIds: string[] }) {
     const conn = extensionId ? getExtensionConnection(extensionId) : null
     if (!extensionId || !conn) {
       return
@@ -597,6 +597,41 @@ export async function startPlayWriterCDPRelayServer({
           })
         }),
     )
+  }
+
+  // Tabs from context.newPage({ idleTimeoutMs }), by targetId. They close once their session was idle that long:
+  // a CLI session while no execute runs, an SDK session while no process is connected, a deleted one always.
+  const idleTabs = new Map<
+    string,
+    { sessionId: string; extensionId: string; idleTimeoutMs: number; timer?: ReturnType<typeof setTimeout> }
+  >()
+
+  function sessionIsBusy(sessionId: string): boolean {
+    return executingSessions.has(sessionId) || (sdkSessionIds.has(sessionId) && sessionHasClients(sessionId))
+  }
+
+  // Call whenever a session may switch between busy and idle
+  function updateIdleTabs(sessionId: string) {
+    const busy = sessionIsBusy(sessionId)
+    for (const [targetId, tab] of idleTabs) {
+      if (tab.sessionId !== sessionId) {
+        continue
+      }
+      clearTimeout(tab.timer)
+      tab.timer = busy
+        ? undefined
+        : setTimeout(() => {
+            idleTabs.delete(targetId)
+            logger?.log(pc.yellow(`[session ${sessionId}] Idle for ${tab.idleTimeoutMs}ms, closing tab ${targetId}`))
+            void closeTabs({ extensionId: tab.extensionId, targetIds: [targetId] })
+          }, tab.idleTimeoutMs)
+    }
+  }
+
+  // handoff() gives the tab to the user, so it never closes by itself
+  function keepTab(targetId: string) {
+    clearTimeout(idleTabs.get(targetId)?.timer)
+    idleTabs.delete(targetId)
   }
 
   // Sync, so a session/new running meanwhile never reuses a session that is being deleted
@@ -1063,18 +1098,36 @@ export async function startPlayWriterCDPRelayServer({
       }
 
       case 'Target.createTarget': {
-        return await sendToExtension({
+        // idleTimeoutMs comes from context.newPage({ idleTimeoutMs }) in the Playwright fork; it is not CDP
+        const { idleTimeoutMs, ...createParams } = (params ?? {}) as Protocol.Target.CreateTargetRequest & {
+          idleTimeoutMs?: number
+        }
+        const idleSessionId = idleTimeoutMs === undefined ? undefined : client?.sessionId
+        if (idleTimeoutMs !== undefined) {
+          if (!Number.isInteger(idleTimeoutMs) || idleTimeoutMs < MIN_SESSION_IDLE_TIMEOUT_MS || idleTimeoutMs > MAX_TIMER_MS) {
+            throw new Error(`newPage: idleTimeoutMs must be an integer from ${MIN_SESSION_IDLE_TIMEOUT_MS} to ${MAX_TIMER_MS}`)
+          }
+          if (!idleSessionId) {
+            throw new Error('newPage: idleTimeoutMs needs a Playwriter session (CLI, MCP or connectViaExtension)')
+          }
+        }
+        const created = (await sendToExtension({
           extensionId: resolvedExtensionId,
           method: 'forwardCDPCommand',
           params: {
             method,
-            params,
+            params: createParams,
             source,
             tabGroup: clientTabGroup,
             tabGroupKey: clientSessionKey,
             tabGroupColor: clientTabGroupColor,
           },
-        })
+        })) as Protocol.Target.CreateTargetResponse
+        if (idleSessionId && idleTimeoutMs !== undefined && resolvedExtensionId) {
+          idleTabs.set(created.targetId, { sessionId: idleSessionId, extensionId: resolvedExtensionId, idleTimeoutMs })
+          updateIdleTabs(idleSessionId)
+        }
+        return created
       }
 
       case 'Target.closeTarget': {
@@ -1402,6 +1455,7 @@ export async function startPlayWriterCDPRelayServer({
 
   function startSessionExecute(cliSessionId: string): void {
     executingSessions.set(cliSessionId, (executingSessions.get(cliSessionId) ?? 0) + 1)
+    updateIdleTabs(cliSessionId)
   }
 
   function endSessionExecute(cliSessionId: string): void {
@@ -1411,6 +1465,7 @@ export async function startPlayWriterCDPRelayServer({
       return
     }
     executingSessions.delete(cliSessionId)
+    updateIdleTabs(cliSessionId)
     for (const [key, sessions] of focusedTabs) {
       if (!sessions.delete(cliSessionId) || sessions.size > 0) {
         continue
@@ -1861,6 +1916,7 @@ export async function startPlayWriterCDPRelayServer({
           })
           if (clientSessionId) {
             stopIdleTimer(clientSessionId)
+            updateIdleTabs(clientSessionId)
           }
           const extensionConnection = getExtensionConnection(clientExtensionId)
           const targetCount = extensionConnection?.connectedTargets.size || 0
@@ -2094,6 +2150,7 @@ export async function startPlayWriterCDPRelayServer({
           store.setState((s) => relayState.removePlaywrightClient(s, { clientId }))
           if (clientSessionId) {
             startIdleTimer(clientSessionId)
+            updateIdleTabs(clientSessionId)
           }
           logger?.log(pc.yellow(`Playwright client disconnected: ${clientId} (${store.getState().playwrightClients.size} remaining)`))
         },
@@ -3024,6 +3081,7 @@ export async function startPlayWriterCDPRelayServer({
       executorManager = new ExecutorManager({
         cdpConfig: { host: '127.0.0.1', port, token },
         logger: logger || { log: console.error, error: console.error },
+        onHandoff: ({ targetId }) => keepTab(targetId),
       })
     }
     return executorManager

@@ -585,6 +585,68 @@ describe('Session tab groups', () => {
     })
   }, 60000)
 
+  it('context.newPage({ idleTimeoutMs }) closes the tab once the session was idle that long, unless handed off', async () => {
+    const sessionId = await fetch(`${SERVER_URL}/cli/session/new`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ tabGroup: 'agent-idle-page' }),
+    }).then(async (response) => ((await response.json()) as { id: string }).id)
+    const opened = await executeCli({
+      sessionId,
+      code: js`
+        state.idle = await context.newPage({ idleTimeoutMs: 1000 });
+        state.kept = await context.newPage();
+        state.handedOff = await context.newPage({ idleTimeoutMs: 1000 });
+        await state.handedOff.setContent('<p>sign in</p>');
+        await handoff({ page: state.handedOff, message: 'Sign in' });
+      `,
+    })
+    expect(opened.isError, opened.text).toBeFalsy()
+
+    await waitForGroups((g) => g.find((group) => group.title === 'agent-idle-page')?.tabCount === 2)
+    const closed = await executeCli({
+      sessionId,
+      code: js`return [state.idle.isClosed(), state.kept.isClosed(), state.handedOff.isClosed()]`,
+    })
+    expect(closed.text).toMatchInlineSnapshot(`
+      "[WARNING] Page closed (url: about:blank) for state.idle. Assign a new open page to state.idle before reusing it, e.g. state.idle = await context.newPage().
+      [return value] [ true, false, false ]"
+    `)
+
+    await fetch(`${SERVER_URL}/cli/session/delete`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ sessionId, closeCreatedTabs: true }),
+    })
+
+    // SDK sessions are idle once no process is connected
+    const sdkSessionId = await fetch(`${SERVER_URL}/cli/session/new`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ client: 'sdk', tabGroup: 'agent-idle-sdk' }),
+    }).then(async (response) => ((await response.json()) as { id: string }).id)
+    const browser = await chromium.connectOverCDP(
+      getCdpUrl({ port: TEST_PORT, sessionId: sdkSessionId, tabGroup: 'agent-idle-sdk' }),
+    )
+    const sdkPage = await browser.contexts()[0].newPage({ idleTimeoutMs: 1000 })
+    await sdkPage.evaluate(() => {
+      document.title = 'idle-sdk-tab'
+    })
+    await browser.close()
+    const serviceWorker = await getExtensionServiceWorker(testCtx!.browserContext)
+    let sdkTabs = 1
+    for (let attempt = 0; attempt < 50 && sdkTabs > 0; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      sdkTabs = await serviceWorker.evaluate(async () => (await chrome.tabs.query({ title: 'idle-sdk-tab' })).length)
+    }
+    expect(sdkTabs).toBe(0)
+    await fetch(`${SERVER_URL}/cli/session/delete`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ sessionId: sdkSessionId }),
+    })
+  }, 60000)
+
   it('releasePage leaves the tab open, detached and ungrouped, and hidden from later sessions', async () => {
     const newSession = async () => {
       const response = await fetch(`${SERVER_URL}/cli/session/new`, {

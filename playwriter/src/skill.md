@@ -96,7 +96,7 @@ npx -y traforo -p 19988 -- npx -y playwriter serve --token MY_SECRET_TOKEN
 export PLAYWRITER_HOST=https://<tunnel-id>-tunnel.traforo.dev
 export PLAYWRITER_TOKEN=MY_SECRET_TOKEN
 playwriter session new --tab-group docs
-playwriter -s 1 -e "state.page = await context.newPage(); await state.page.goto('https://example.com')"
+playwriter -s 1 -e "state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 }); await state.page.goto('https://example.com')"
 ```
 
 For the full guide (Docker, LAN, MCP config, security), see: https://playwriter.dev/docs/remote-access
@@ -130,7 +130,7 @@ playwriter session new --direct wss://xxx.cdp.browser-use.com
 playwriter session new --direct 192.168.1.50:9222
 
 # Then use the session normally
-playwriter -s 1 -e "state.page = await context.newPage(); await state.page.goto('https://example.com')"
+playwriter -s 1 -e "state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 }); await state.page.goto('https://example.com')"
 ```
 
 ### Remote control (drive another user's browser)
@@ -151,7 +151,7 @@ Tabs you open join the `--tab-group` group (default `remote`). Always pass a sho
 
 Rules for remote-control sessions:
 
-- Other tabs may belong to the user or their local agents. Prefer your own pages: `state.page = context.pages()[0]` for the shared tab, or `await context.newPage()` for new work.
+- Other tabs may belong to the user or their local agents. Prefer your own pages: `state.page = context.pages()[0]` for the shared tab, or `await context.newPage({ idleTimeoutMs: 10 * 60_000 })` for new work.
 - The user revokes access anytime with **Stop sharing**, or by closing the tab where sharing started; the id then stops working permanently. If the connection dies, ask the user for a fresh id.
 - Never print, log, or share the id: whoever has it can control the user's browser as them.
 
@@ -169,7 +169,7 @@ playwriter browser install
 playwriter session new --browser headless
 
 # Use the session normally
-playwriter -s 1 -e "state.page = await context.newPage(); await state.page.goto('https://example.com')"
+playwriter -s 1 -e "state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 }); await state.page.goto('https://example.com')"
 playwriter -s 1 -e "console.log(await snapshot({ page: state.page }))"
 ```
 
@@ -264,7 +264,7 @@ playwriter -s 1 -f ./scripts/my-automation.js
 
 ```bash
 # Navigate to a page
-playwriter -s 1 -e 'state.page = await context.newPage(); await state.page.goto("https://example.com")'
+playwriter -s 1 -e 'state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 }); await state.page.goto("https://example.com")'
 
 # Click a button
 playwriter -s 1 -e 'await state.page.click("button")'
@@ -413,7 +413,7 @@ await clearHandoff({ page: state.page }) // remove the card without waiting
 
 ## context variables
 
-- `state` - object persisted between calls **within your session**. Each session has its own isolated state. Use to store pages, data, listeners (e.g., `state.page = await context.newPage()`)
+- `state` - object persisted between calls **within your session**. Each session has its own isolated state. Use to store pages, data, listeners (e.g., `state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })`)
 - `context` - browser context, access all pages via `context.pages()`, create one with `context.newPage()`
 - `cloud` - list active cloud browsers and send a page's cookies to one. Available in local CLI sessions, but not in cloud or remote-control sessions
 - `require` - load Node.js modules (e.g., `const fs = require('node:fs')`)
@@ -501,6 +501,7 @@ Writing to any other path (e.g. `~/Downloads`, `~/Desktop`) throws `EPERM: opera
 ## rules
 
 - **Initialize state.page first**: see "working with pages". There is no default `page`. At the start of a task, assign `state.page` (a new tab, or the tab the user pointed to) and use `state.page` for all automation steps.
+- **Self-closing tabs**: open tabs only you use with `context.newPage({ idleTimeoutMs: 10 * 60_000 })`, so they close 10 minutes after your last execute instead of piling up. Use plain `context.newPage()` only for tabs the user should keep. `handoff` turns self-closing off for that tab
 - **Sequential on production sites**: load pages one at a time, at most two tabs of the same site in parallel. Bursts of parallel page loads look like a bot and can get the user's account blocked (see "batching")
 - **Multiple calls while exploring**: use multiple execute calls to learn a new page - helps understand intermediate state and isolate which action failed. Once a flow is known, run it in one call (see "batching")
 - **Never close**: never call `browser.close()` or `context.close()`. Only close pages you created or if user asks
@@ -535,7 +536,7 @@ Every browser interaction must follow **observe → act → observe**. Never cha
 ```js
 // Each step should be a separate execute call:
 // Step 1: navigate + observe
-state.page = await context.newPage()
+state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })
 await state.page.goto('https://example.com', { waitUntil: 'domcontentloaded' })
 console.log('URL:', state.page.url())
 console.log('Page logs:', await getLatestLogs({ page: state.page, sinceLastCall: true }))
@@ -660,7 +661,7 @@ await waitForPageLoad({ page: state.page, timeout: 5000 })
 Do NOT waste context trying webfetch, curl, or Playwright CLI screenshots on SPAs (Instagram, Twitter, etc.). These return empty HTML shells. Use playwriter directly:
 
 ```js
-state.page = await context.newPage()
+state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })
 await state.page.goto('https://www.instagram.com/p/ABC123/', { waitUntil: 'domcontentloaded' })
 await waitForPageLoad({ page: state.page, timeout: 8000 })
 await snapshot({ page: state.page, search: /cookie|consent|accept/i }).then(console.log)
@@ -827,7 +828,7 @@ There is **no default `page`** in the sandbox. Reading `page` throws. Helpers th
 Create a tab, store it in `state`, and navigate it **in the same execute call**. Use `state.page` for all later operations:
 
 ```js
-state.page = await context.newPage()
+state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })
 await state.page.goto('https://example.com')
 ```
 
@@ -845,7 +846,7 @@ if (!state.page) throw new Error('No myapp.com tab found. Ask the user to enable
 The user may close your page by accident (e.g., closing a tab in Chrome). Check before using it and recreate if needed:
 
 ```js
-if (!state.page || state.page.isClosed()) state.page = await context.newPage()
+if (!state.page || state.page.isClosed()) state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })
 await state.page.goto('https://example.com')
 ```
 

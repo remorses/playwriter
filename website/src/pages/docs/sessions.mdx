@@ -211,6 +211,15 @@ run 2 ──▶ session/new name=shop ──▶ same session, same tab   ──�
 - `sessionName` needs `idleTimeoutMs`, and `idleTimeoutMs` cannot be combined with `closeTabsOnEnd`.
 - A relay restart forgets the session, so its tabs stay open. Relays older than this feature ignore both options: `close()` then deletes the session and closes its tabs.
 
+### Self-closing tabs
+
+Any session, SDK or CLI, can mark a single tab to close by itself:
+
+```ts
+const page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })
+```
+
+The relay closes it once the session was idle for `idleTimeoutMs`: an SDK session while no process is connected, a CLI or MCP session while no execute runs. `handoff` on the page keeps it open. It needs the Playwriter relay; a relay restart forgets the mark and the tab stays open.
 ### Sharing one tab between processes
 
 Scripts that only call `fetch` inside a signed-in site can share **one tab** instead of each loading the site again. Two rules make it safe:
