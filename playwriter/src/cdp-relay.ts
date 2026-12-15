@@ -1353,11 +1353,13 @@ export async function startPlayWriterCDPRelayServer({
     }
 
     const input = { method, params }
+    const liveClient = clientId ? store.getState().playwrightClients.get(clientId) : client
     if (
       sessionId &&
       resolvedExtensionId &&
+      (!clientId || liveClient) &&
       isPacedInput(input) &&
-      shouldHumanizeInput({ patchright: client?.patchright ?? false, url: connectedTargets.get(sessionId)?.targetInfo.url })
+      shouldHumanizeInput({ patchright: liveClient?.patchright ?? false, url: connectedTargets.get(sessionId)?.targetInfo.url })
     ) {
       await humanInput
         .beforeInput({
@@ -1365,7 +1367,7 @@ export async function startPlayWriterCDPRelayServer({
           sessionId,
           input,
           root: connectedTargets.get(sessionId)?.targetInfo.type === 'page',
-          clientId,
+          clientId: liveClient?.id,
           send: (extraMethod, extraParams) => {
             return sendToExtension({
               extensionId: resolvedExtensionId,
@@ -2621,10 +2623,14 @@ export async function startPlayWriterCDPRelayServer({
               const previousTargets = store.getState().extensions.get(connectionId)?.connectedTargets
               const changedSessions: string[] = []
               let urlChanged = false
+              const withoutHash = (url: string) => {
+                const hash = url.indexOf('#')
+                return hash === -1 ? url : url.slice(0, hash)
+              }
               for (const target of previousTargets?.values() ?? []) {
                 if (target.targetId !== infoParams.targetInfo.targetId) continue
                 changedSessions.push(target.sessionId)
-                if (target.targetInfo.url !== infoParams.targetInfo.url) urlChanged = true
+                if (withoutHash(target.targetInfo.url) !== withoutHash(infoParams.targetInfo.url)) urlChanged = true
               }
               store.setState((s) =>
                 relayState.updateTargetInfo(s, { extensionId: connectionId, targetInfo: infoParams.targetInfo }),

@@ -8,9 +8,9 @@
  * last pointer position: cubic Bezier with a sideways bow, minimum-jerk speed, ~60-120 Hz samples, tremor that
  * fades near the target, sometimes an overshoot and correction, and a duration that grows with distance
  * (Fitts' law). Element clicks land a few px off the exact center Playwright aims at, inside the element.
- * Clicks settle 45-130 ms before the press and hold 60-140 ms. Key
- * presses are spaced 30-110 ms apart. Wheel events glide in ~60 Hz bursts, and scrolling an element into view
- * happens in wheel flicks instead of a one-frame jump.
+ * Clicks settle 45-130 ms before the press and hold 60-140 ms. Keys are held 35-85 ms, with skewed 50-180 ms
+ * key-down interval targets and an 8-26 ms flight gap after release. Wheel events glide in ~60 Hz bursts, and
+ * scrolling an element into view happens in wheel flicks instead of a one-frame jump.
  *
  * Every action gets slower, so it is on for Patchright connections (`session new --patchright`, the /cdp URL
  * has ?patchright=1) and for pages on the sites in isHumanizedSite. Old extensions work because only existing
@@ -221,7 +221,17 @@ export function trajectory(from: Point, to: Point): { point: Point; delay: numbe
     }
   }
   points.pop()
-  return points.map(({ point, delay }) => ({ point: { x: Math.round(point.x), y: Math.round(point.y) }, delay }))
+  const samples: { point: Point; delay: number }[] = []
+  for (const { point, delay } of points) {
+    const sample = { x: Math.round(point.x), y: Math.round(point.y) }
+    const last = samples.at(-1)
+    if (last && last.point.x === sample.x && last.point.y === sample.y) {
+      last.delay += delay
+    } else {
+      samples.push({ point: sample, delay })
+    }
+  }
+  return samples
 }
 
 /** Keeps a pointer position on screen: never negative, and inside the viewport when it is known. */
@@ -542,7 +552,13 @@ export function createHumanInput({
       if (signal.aborted || tab.buttons !== 0) return
       const angle = random(0, Math.PI * 2)
       const distance = random(IDLE_DRIFT_MIN_DISTANCE_PX, IDLE_DRIFT_MAX_DISTANCE_PX)
-      const target = clampPoint({ x: anchor.x + Math.cos(angle) * distance, y: anchor.y + Math.sin(angle) * distance }, bounds)
+      const target = clampPoint(
+        {
+          x: Math.round(anchor.x + Math.cos(angle) * distance),
+          y: Math.round(anchor.y + Math.sin(angle) * distance),
+        },
+        bounds,
+      )
       const from = clampPoint(tab.pointer ?? target, bounds)
       const path = trajectory(from, target)
       for (const { point, delay } of path) {
@@ -624,10 +640,14 @@ export function createHumanInput({
 
   async function paceKey({ tab, params }: { tab: TabState; params: Protocol.Input.DispatchKeyEventRequest }) {
     if (params.type === 'keyUp') {
-      // Hold a key briefly, measured from its keydown.
+      // Hold a key briefly from its keydown, then keep a small gap between releases for chords.
       const sinceKeyDown = Date.now() - tab.lastKeyAt
       if (tab.lastKeyAt > 0 && sinceKeyDown < KEY_PAUSE_RESET_MS) {
         await sleep(keyDwellMs() - sinceKeyDown)
+      }
+      const sinceKeyUp = Date.now() - tab.lastKeyUpAt
+      if (tab.lastKeyUpAt > 0 && sinceKeyUp < KEY_PAUSE_RESET_MS) {
+        await sleep(random(KEY_FLIGHT_MIN_MS, KEY_FLIGHT_MAX_MS) - sinceKeyUp)
       }
       tab.lastKeyUpAt = Date.now()
       return

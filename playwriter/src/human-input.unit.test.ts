@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { aimOffset, createHumanInput, isHumanizedSite } from './human-input.js'
+import { aimOffset, createHumanInput, isHumanizedSite, trajectory } from './human-input.js'
 
 test('input is humanized on listed sites, their subdomains and country sites', () => {
   const urls = [
@@ -86,6 +86,8 @@ test('idle pointer drift sends curved moves near the last action and stops on fo
   expect(idleMoves.length).toBeGreaterThan(1)
   expect(idleMoves.every((event) => event.type === 'mouseMoved')).toBe(true)
   for (const event of idleMoves) {
+    expect(Number.isInteger(event.x)).toBe(true)
+    expect(Number.isInteger(event.y)).toBe(true)
     expect(event.x).toBeGreaterThanOrEqual(0)
     expect(event.x).toBeLessThan(320)
     expect(event.y).toBeGreaterThanOrEqual(0)
@@ -126,13 +128,17 @@ test('idle drift waits for every held mouse button to be released', async () => 
     })
   }
   await call({ type: 'mouseMoved', x: 160, y: 120 })
-  await call({ type: 'mousePressed', x: 160, y: 120, button: 'left', buttons: 1 })
-  await call({ type: 'mousePressed', x: 160, y: 120, button: 'right', buttons: 3 })
-  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'right', buttons: 1 })
+  await call({ type: 'mousePressed', x: 160, y: 120, button: 'left' })
+  await call({ type: 'mousePressed', x: 160, y: 120, button: 'right' })
+  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'right' })
+  await call({ type: 'mousePressed', x: 160, y: 120, button: 'back' })
+  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'back' })
+  await call({ type: 'mousePressed', x: 160, y: 120, button: 'forward' })
+  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'forward' })
   const countWithLeftHeld = events.length
   await new Promise((resolve) => setTimeout(resolve, 70))
   expect(events.length).toBe(countWithLeftHeld)
-  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'left', buttons: 0 })
+  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'left' })
   await idleDone
   expect(events.length).toBeGreaterThan(countWithLeftHeld)
   const countAfterIdle = events.length
@@ -179,6 +185,42 @@ test('cancelling idle drift releases the action queue even when viewport metrics
   ])
   resolveMetrics({ cssLayoutViewport: { clientWidth: 320, clientHeight: 240 } })
   humanInput.cancelClient({ clientId: 'client' })
+})
+
+test('trajectory samples are whole pixels and never repeat', () => {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const path = trajectory({ x: 10, y: 10 }, { x: 400, y: 300 })
+    expect(path.length).toBeGreaterThan(5)
+    for (let i = 0; i < path.length; i++) {
+      const { point } = path[i]
+      expect(Number.isInteger(point.x)).toBe(true)
+      expect(Number.isInteger(point.y)).toBe(true)
+      if (i > 0) {
+        expect(point).not.toEqual(path[i - 1].point)
+      }
+    }
+  }
+})
+
+test('chord key releases keep a flight gap between them', async () => {
+  const send = async () => ({})
+  const humanInput = createHumanInput()
+  const key = (type: string) => {
+    return humanInput.beforeInput({
+      extensionId: 'ext',
+      sessionId: 'tab',
+      root: true,
+      send,
+      input: { method: 'Input.dispatchKeyEvent', params: { type } as any },
+    })
+  }
+  await key('keyDown')
+  await key('keyDown')
+  await key('keyUp')
+  const firstRelease = Date.now()
+  await key('keyUp')
+  expect(Date.now() - firstRelease).toBeGreaterThanOrEqual(5)
+  humanInput.forget({ extensionId: 'ext', sessionId: 'tab' })
 })
 
 test('rounded aim stays inside a one-pixel-wide quad', async () => {
