@@ -1312,6 +1312,7 @@ export async function startPlayWriterCDPRelayServer({
           sessionId,
           input,
           root: connectedTargets.get(sessionId)?.targetInfo.type === 'page',
+          clientId,
           send: (extraMethod, extraParams) => {
             return sendToExtension({
               extensionId: resolvedExtensionId,
@@ -2085,6 +2086,7 @@ export async function startPlayWriterCDPRelayServer({
           releaseClientScreencasts(clientId)
           releaseClientRecordings(clientId)
           releaseClientRuntimes(clientId)
+          humanInput.cancelClient({ clientId })
           for (const [key, holders] of persistentFocus) {
             holders.delete(clientId)
             if (holders.size === 0) persistentFocus.delete(key)
@@ -2537,6 +2539,11 @@ export async function startPlayWriterCDPRelayServer({
             } else if (method === 'Target.targetCrashed') {
               const crashParams = params!
               logger?.log(pc.red('[Server] Target crashed, removing:'), crashParams.targetId)
+              const crashedSessions = Array.from(
+                store.getState().extensions.get(connectionId)?.connectedTargets.values() ?? [],
+              )
+                .filter((target) => target.targetId === crashParams.targetId)
+                .map((target) => target.sessionId)
 
               sendToPlaywright({
                 message: {
@@ -2549,11 +2556,27 @@ export async function startPlayWriterCDPRelayServer({
               store.setState((s) =>
                 relayState.removeTargetByCrash(s, { extensionId: connectionId, targetId: crashParams.targetId }),
               )
+              for (const crashedSessionId of crashedSessions) {
+                humanInput.forget({ extensionId: connectionId, sessionId: crashedSessionId })
+              }
             } else if (method === 'Target.targetInfoChanged') {
               const infoParams = params!
+              const previousTargets = store.getState().extensions.get(connectionId)?.connectedTargets
+              const changedSessions: string[] = []
+              let urlChanged = false
+              for (const target of previousTargets?.values() ?? []) {
+                if (target.targetId !== infoParams.targetInfo.targetId) continue
+                changedSessions.push(target.sessionId)
+                if (target.targetInfo.url !== infoParams.targetInfo.url) urlChanged = true
+              }
               store.setState((s) =>
                 relayState.updateTargetInfo(s, { extensionId: connectionId, targetInfo: infoParams.targetInfo }),
               )
+              if (urlChanged) {
+                for (const changedSessionId of changedSessions) {
+                  humanInput.cancelIdle({ extensionId: connectionId, sessionId: changedSessionId })
+                }
+              }
 
               sendToPlaywright({
                 message: {
@@ -2603,6 +2626,10 @@ export async function startPlayWriterCDPRelayServer({
                 )
               }
               if (!frameParams.frame.parentId && sessionId) {
+                const previousUrl = store.getState().extensions.get(connectionId)?.connectedTargets.get(sessionId)?.targetInfo.url
+                if (previousUrl !== frameParams.frame.url) {
+                  humanInput.cancelIdle({ extensionId: connectionId, sessionId })
+                }
                 store.setState((s) =>
                   relayState.updateTargetUrl(s, {
                     extensionId: connectionId,
@@ -2636,6 +2663,10 @@ export async function startPlayWriterCDPRelayServer({
                 !!sessionId &&
                 navParams.frameId === store.getState().extensions.get(connectionId)?.connectedTargets.get(sessionId)?.targetId
               if (sessionId && isMainFrame) {
+                const previousUrl = store.getState().extensions.get(connectionId)?.connectedTargets.get(sessionId)?.targetInfo.url
+                if (previousUrl !== navParams.url) {
+                  humanInput.cancelIdle({ extensionId: connectionId, sessionId })
+                }
                 store.setState((s) =>
                   relayState.updateTargetUrl(s, { extensionId: connectionId, sessionId, url: navParams.url }),
                 )
@@ -2658,6 +2689,9 @@ export async function startPlayWriterCDPRelayServer({
                 sendTargetInfoChanged({ extensionId: connectionId, sessionId })
               }
             } else {
+              if (method === 'Inspector.targetCrashed' && sessionId) {
+                humanInput.forget({ extensionId: connectionId, sessionId })
+              }
               sendToPlaywright({
                 message: {
                   sessionId,

@@ -111,8 +111,17 @@ describe('Patchright and verification pages', () => {
           <script>
             window.moves = []
             window.keys = []
+            window.keyUps = []
             addEventListener('mousemove', (e) => { if (e.isTrusted) moves.push([e.clientX, e.clientY]) })
             addEventListener('keydown', (e) => { if (e.isTrusted) keys.push(performance.now()) })
+            addEventListener('keyup', (e) => { if (e.isTrusted) keyUps.push(performance.now()) })
+          </script>
+        `,
+        '/input-nav': dedent`
+          <!doctype html>
+          <script>
+            window.moves = []
+            addEventListener('mousemove', (e) => { if (e.isTrusted) moves.push([e.clientX, e.clientY]) })
           </script>
         `,
       },
@@ -218,7 +227,13 @@ describe('Patchright and verification pages', () => {
           await page.locator('#name').pressSequentially('hello');
           const measured = await page.evaluate(() => {
             const gaps = keys.slice(1).map((t, i) => t - keys[i]);
-            return { moves: moves.length, keys: keys.length, minGap: Math.min(...gaps) };
+            const dwells = keyUps.map((t, i) => t - keys[i]);
+            return {
+              moves: moves.length,
+              keys: keys.length,
+              minGap: Math.min(...gaps),
+              minDwell: Math.min(...dwells),
+            };
           });
           let idleMoves = 0;
           if (${JSON.stringify(patchright)}) {
@@ -236,6 +251,7 @@ describe('Patchright and verification pages', () => {
         moves: read('moves'),
         keys: read('keys'),
         minGap: read('minGap'),
+        minDwell: read('minDwell'),
         idleMoves: read('idleMoves'),
       }
     }
@@ -245,12 +261,12 @@ describe('Patchright and verification pages', () => {
     expect(on.moves).toBeGreaterThan(10)
     expect(on.keys).toBe(5)
     expect(on.minGap).toBeGreaterThan(25)
+    expect(on.minDwell).toBeGreaterThan(25)
     expect(on.idleMoves).toBeGreaterThan(0)
 
     const playwright = await measureInput(false)
     expect(playwright.moves).toBeLessThanOrEqual(3)
     expect(playwright.keys).toBe(5)
-    expect(playwright.idleMoves).toBe(0)
   }, 60000)
 
   it('Patchright reads page logs on demand without duplicates, bindings and workers keep working', async () => {
@@ -298,6 +314,33 @@ describe('Patchright and verification pages', () => {
       return ready;
     `)).toMatchInlineSnapshot(`"[return value] 1"`)
     await post('/cli/session/delete', { sessionId: playwright.id })
+  }, 60000)
+
+  it('navigation cancels idle pointer drift', async () => {
+    const session = await post('/cli/session/new', { patchright: true })
+    const result = await post('/cli/execute', {
+      sessionId: session.id,
+      timeout: 40000,
+      code: js`
+        const page = await context.newPage();
+        await page.goto('${server!.baseUrl}/input');
+        await page.mouse.move(20, 20);
+        await page.click('#go');
+        await page.goto('${server!.baseUrl}/input-nav');
+        await page.waitForTimeout(7500);
+        const afterNavigation = await page.evaluate(() => moves.length);
+        await page.mouse.move(30, 30);
+        const baseline = await page.evaluate(() => moves.length);
+        await page.evaluate(() => { location.hash = 'next' });
+        await page.waitForTimeout(7500);
+        const afterHashChange = (await page.evaluate(() => moves.length)) - baseline;
+        await page.close();
+        return { afterNavigation, afterHashChange };
+      `,
+    })
+    await post('/cli/session/delete', { sessionId: session.id })
+    expect(result.isError).toBeFalsy()
+    expect(result.text).toContain('[return value] { afterNavigation: 0, afterHashChange: 0 }')
   }, 60000)
 
   it('switches a session to Patchright and back mid-run, tabs stay open', async () => {

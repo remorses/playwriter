@@ -33,20 +33,23 @@ type TabState = {
   pointer?: Point
   /** Quads of the last DOM.getContentQuads answer: the element Playwright is about to click. */
   quads?: number[][]
-  /** Offset for the point Playwright aims at, kept for the move, press and release on it. */
-  aim?: Point & { dx: number; dy: number }
+  /** Offset and final target for the point Playwright aims at, kept for the move, press and release on it. */
+  aim?: Point & { dx: number; dy: number; tx: number; ty: number }
   arrivedAt: number
   pressedAt?: number
   lastKeyAt: number
+  lastKeyUpAt: number
   queue: Promise<void>
   /** Last completed pointer position; idle drift stays within a small radius of it. */
   idleAnchor?: Point
   idleTimer?: ReturnType<typeof setTimeout>
   idleAbort?: AbortController
   send?: Send
+  ownerClientId?: string
   root: boolean
-  mouseDown: boolean
+  buttons: number
   pendingActions: number
+  idleAllowed: boolean
   forgotten: boolean
 }
 
@@ -105,6 +108,13 @@ const IDLE_MOVES_MIN = 1
 const IDLE_MOVES_MAX = 3
 const IDLE_MOVE_PAUSE_MIN_MS = 120
 const IDLE_MOVE_PAUSE_MAX_MS = 650
+const KEY_DWELL_MIN_MS = 35
+const KEY_DWELL_MAX_MS = 85
+const KEY_INTERVAL_MIN_MS = 50
+const KEY_INTERVAL_SKEW_MS = 130
+const KEY_FLIGHT_MIN_MS = 8
+const KEY_FLIGHT_MAX_MS = 26
+const KEY_PAUSE_RESET_MS = 1000
 
 const sleep = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve())
 const random = (min: number, max: number) => min + Math.random() * (max - min)
@@ -114,6 +124,33 @@ const noise = (scale: number) => (Math.random() + Math.random() + Math.random() 
 const minimumJerk = (t: number) => t * t * t * (10 - 15 * t + 6 * t * t)
 const round1 = (value: number) => Math.round(value * 10) / 10
 const randomInt = (min: number, max: number) => Math.floor(random(min, max + 1))
+/** Key hold duration (keydown to keyup) in ms: triangular 35-85 ms, median about 60 ms. */
+const keyDwellMs = () => KEY_DWELL_MIN_MS + ((Math.random() + Math.random()) * 0.5) * (KEY_DWELL_MAX_MS - KEY_DWELL_MIN_MS)
+/** Target keydown-to-keydown interval in ms: skewed 50-180 ms. */
+const keyIntervalMs = () => {
+  const unit = Math.random()
+  return KEY_INTERVAL_MIN_MS + unit * unit * KEY_INTERVAL_SKEW_MS
+}
+function buttonMask(button: Protocol.Input.DispatchMouseEventRequest['button']): number {
+  if (button === 'left') return 1
+  if (button === 'right') return 2
+  if (button === 'middle') return 4
+  if (button === 'back') return 8
+  if (button === 'forward') return 16
+  return 0
+}
+function raceWithAbort<T>({ promise, signal }: { promise: Promise<T>; signal: AbortSignal }): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    const settle = (value: T | undefined) => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(value)
+    }
+    const onAbort = settle.bind(null, undefined)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(settle, () => settle(undefined))
+  })
+}
 
 function waitForDelay({ delay, signal }: { delay: number; signal: AbortSignal }): Promise<void> {
   if (delay <= 0 || signal.aborted) return Promise.resolve()
@@ -184,7 +221,7 @@ export function trajectory(from: Point, to: Point): { point: Point; delay: numbe
     }
   }
   points.pop()
-  return points.map(({ point, delay }) => ({ point: { x: round1(point.x), y: round1(point.y) }, delay }))
+  return points.map(({ point, delay }) => ({ point: { x: Math.round(point.x), y: Math.round(point.y) }, delay }))
 }
 
 /** Keeps a pointer position on screen: never negative, and inside the viewport when it is known. */
@@ -204,23 +241,41 @@ const MAX_AIM_OFFSET_PX = 10
  * (mouse.click(x, y), a click `position`, an element cut by the viewport edge, which Playwright clips first)
  * get no offset.
  */
-export function aimOffset({ point, quads }: { point: Point; quads?: number[][] }): Point {
+function findAimQuad({ point, quads }: { point: Point; quads?: number[][] }): number[] | undefined {
   for (const quad of quads ?? []) {
     const middle = { x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4, y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4 }
-    if (Math.hypot(middle.x - point.x, middle.y - point.y) > 0.5) continue
-    // Half edges from the middle: middle + u * across + v * down stays inside for |u|, |v| <= 1
-    const across = { x: (quad[2] - quad[0]) / 2, y: (quad[3] - quad[1]) / 2 }
-    const down = { x: (quad[6] - quad[0]) / 2, y: (quad[7] - quad[1]) / 2 }
-    // Fraction of the half edge to reach, at most 40% and 10 px. noise(s) stays within ±1.5 s.
-    const fraction = (edge: Point) => {
-      const length = Math.hypot(edge.x, edge.y)
-      return length > 0 ? noise(Math.min(0.4, MAX_AIM_OFFSET_PX / length) / 1.5) : 0
-    }
-    const u = fraction(across)
-    const v = fraction(down)
-    return { x: u * across.x + v * down.x, y: u * across.y + v * down.y }
+    if (Math.hypot(middle.x - point.x, middle.y - point.y) <= 0.5) return quad
   }
-  return { x: 0, y: 0 }
+  return undefined
+}
+
+function pointInQuad(point: Point, quad: number[]): boolean {
+  let inside = false
+  for (let i = 0, j = 3; i < 4; j = i++) {
+    const xi = quad[i * 2]
+    const yi = quad[i * 2 + 1]
+    const xj = quad[j * 2]
+    const yj = quad[j * 2 + 1]
+    const crosses = yi > point.y !== yj > point.y
+    if (crosses && point.x < ((xj - xi) * (point.y - yi)) / (yj - yi) + xi) inside = !inside
+  }
+  return inside
+}
+
+export function aimOffset({ point, quads }: { point: Point; quads?: number[][] }): Point {
+  const quad = findAimQuad({ point, quads })
+  if (!quad) return { x: 0, y: 0 }
+  // Half edges from the middle: middle + u * across + v * down stays inside for |u|, |v| <= 1
+  const across = { x: (quad[2] - quad[0]) / 2, y: (quad[3] - quad[1]) / 2 }
+  const down = { x: (quad[6] - quad[0]) / 2, y: (quad[7] - quad[1]) / 2 }
+  // Fraction of the half edge to reach, at most 40% and 10 px. noise(s) stays within ±1.5 s.
+  const fraction = (edge: Point) => {
+    const length = Math.hypot(edge.x, edge.y)
+    return length > 0 ? noise(Math.min(0.4, MAX_AIM_OFFSET_PX / length) / 1.5) : 0
+  }
+  const u = fraction(across)
+  const v = fraction(down)
+  return { x: u * across.x + v * down.x, y: u * across.y + v * down.y }
 }
 
 /** Per-frame wheel deltas for one scroll gesture: a quick start that eases out, at ~60 Hz. */
@@ -286,10 +341,12 @@ export function createHumanInput({
       tab = {
         arrivedAt: 0,
         lastKeyAt: 0,
+        lastKeyUpAt: 0,
         queue: Promise.resolve(),
         root: false,
-        mouseDown: false,
+        buttons: 0,
         pendingActions: 0,
+        idleAllowed: true,
         forgotten: false,
       }
       tabs.set(sessionId, tab)
@@ -344,15 +401,30 @@ export function createHumanInput({
     // Every Playwright pointer action starts with a move: it consumes the measured quads, so a later raw click at
     // the same point gets no offset. Press and release reuse the move's aim when they stay on its point.
     if (type === 'mouseMoved' || !tab.aim || tab.aim.x !== params.x || tab.aim.y !== params.y) {
-      const offset = type === 'mouseMoved' ? aimOffset({ point: params, quads: tab.quads }) : { x: 0, y: 0 }
-      tab.aim = { x: params.x, y: params.y, dx: offset.x, dy: offset.y }
+      const quads = tab.quads
+      const offset = type === 'mouseMoved' ? aimOffset({ point: params, quads }) : { x: 0, y: 0 }
+      const rounded = { x: Math.round(params.x + offset.x), y: Math.round(params.y + offset.y) }
+      const quad = offset.x || offset.y ? findAimQuad({ point: params, quads }) : undefined
+      let target = offset.x || offset.y ? rounded : { x: params.x, y: params.y }
+      if (quad && !pointInQuad(rounded, quad)) {
+        const floored = { x: Math.floor(params.x + offset.x), y: Math.floor(params.y + offset.y) }
+        target = pointInQuad(floored, quad) ? floored : { x: params.x, y: params.y }
+      }
+      tab.aim = { x: params.x, y: params.y, dx: offset.x, dy: offset.y, tx: target.x, ty: target.y }
       tab.quads = undefined
     }
     const target = tab.aim.dx || tab.aim.dy
-      ? { x: round1(params.x + tab.aim.dx), y: round1(params.y + tab.aim.dy) }
+      ? { x: tab.aim.tx, y: tab.aim.ty }
       : { x: params.x, y: params.y }
     params.x = target.x
     params.y = target.y
+    if (typeof params.buttons === 'number') {
+      tab.buttons = params.buttons
+    } else if (type === 'mousePressed') {
+      tab.buttons |= buttonMask(params.button)
+    } else if (type === 'mouseReleased') {
+      tab.buttons &= ~buttonMask(params.button)
+    }
     const pressOrRelease = type === 'mousePressed' || type === 'mouseReleased'
     const awayFromTarget = tab.pointer && Math.hypot(tab.pointer.x - target.x, tab.pointer.y - target.y) >= 2
     if (type === 'mouseMoved' || (pressOrRelease && awayFromTarget)) {
@@ -362,14 +434,12 @@ export function createHumanInput({
       // People settle on a target for a moment before pressing.
       await sleep(random(45, 130) - (Date.now() - tab.arrivedAt))
       tab.pressedAt = Date.now()
-      tab.mouseDown = true
     }
     if (type === 'mouseReleased') {
       if (tab.pressedAt !== undefined) {
         await sleep(random(60, 140) - (Date.now() - tab.pressedAt))
         tab.pressedAt = undefined
       }
-      tab.mouseDown = false
     }
     tab.pointer = target
     tab.idleAnchor = target
@@ -397,13 +467,15 @@ export function createHumanInput({
     const viewport = metrics.cssVisualViewport
     if (!viewport) return
     const started = Date.now()
+    // Pick the goal once: the stall check below compares readings against the same target.
+    const goal = viewport.clientHeight * random(0.35, 0.5)
     const offset = async () => {
       const result = (await send('DOM.getContentQuads', node)) as Partial<Protocol.DOM.GetContentQuadsResponse>
       const quad = result.quads?.[0]
       if (!quad) return undefined
       const ys = [quad[1], quad[3], quad[5], quad[7]]
       if (Math.min(...ys) >= 0 && Math.max(...ys) <= viewport.clientHeight) return 0
-      return (Math.min(...ys) + Math.max(...ys)) / 2 - viewport.clientHeight * random(0.35, 0.5)
+      return (Math.min(...ys) + Math.max(...ys)) / 2 - goal
     }
     const first = await offset()
     if (!first) return
@@ -437,6 +509,12 @@ export function createHumanInput({
     log?.(`[HumanInput] scroll: ${Math.round(first)}px, wheel ${Math.round(scrolled)}px in ${Date.now() - started}ms`)
   }
 
+  function stopIdle(tab: TabState): void {
+    clearIdleTimer(tab)
+    tab.idleAbort?.abort()
+    tab.idleAbort = undefined
+  }
+
   function clearIdleTimer(tab: TabState): void {
     if (tab.idleTimer !== undefined) {
       clearTimeout(tab.idleTimer)
@@ -454,21 +532,21 @@ export function createHumanInput({
     send: Send
     signal: AbortSignal
   }): Promise<void> {
-    if (!tab.pointer || tab.mouseDown) return
-    const bounds = await viewportSize(send)
+    if (!tab.pointer || tab.buttons !== 0) return
+    const bounds = await raceWithAbort({ promise: viewportSize(send), signal })
     if (!bounds || signal.aborted) return
     const anchor = clampPoint(tab.idleAnchor ?? tab.pointer, bounds)
     const moves = randomInt(IDLE_MOVES_MIN, IDLE_MOVES_MAX)
     let samples = 0
     for (let move = 0; move < moves; move++) {
-      if (signal.aborted || tab.mouseDown) return
+      if (signal.aborted || tab.buttons !== 0) return
       const angle = random(0, Math.PI * 2)
       const distance = random(IDLE_DRIFT_MIN_DISTANCE_PX, IDLE_DRIFT_MAX_DISTANCE_PX)
       const target = clampPoint({ x: anchor.x + Math.cos(angle) * distance, y: anchor.y + Math.sin(angle) * distance }, bounds)
       const from = clampPoint(tab.pointer ?? target, bounds)
       const path = trajectory(from, target)
       for (const { point, delay } of path) {
-        if (signal.aborted || tab.mouseDown) return
+        if (signal.aborted || tab.buttons !== 0) return
         const sample = clampPoint(point, bounds)
         await pace(delay, () => {
           return send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sample.x, y: sample.y })
@@ -476,7 +554,7 @@ export function createHumanInput({
         tab.pointer = sample
         samples++
       }
-      if (signal.aborted || tab.mouseDown) return
+      if (signal.aborted || tab.buttons !== 0) return
       await pace(random(8, 17), () => {
         return send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y })
       })
@@ -491,12 +569,31 @@ export function createHumanInput({
 
   function armIdle(tab: TabState): void {
     clearIdleTimer(tab)
-    if (tab.forgotten || !tab.root || !tab.send || !tab.pointer || tab.mouseDown || tab.pendingActions > 0) return
+    if (
+      tab.forgotten ||
+      !tab.idleAllowed ||
+      !tab.root ||
+      !tab.send ||
+      !tab.pointer ||
+      tab.buttons !== 0 ||
+      tab.pendingActions > 0
+    ) {
+      return
+    }
     const send = tab.send
     const delay = random(idleDelayRange.minMs, idleDelayRange.maxMs)
     tab.idleTimer = setTimeout(() => {
       tab.idleTimer = undefined
-      if (tab.forgotten || !tab.send || !tab.pointer || tab.mouseDown || tab.pendingActions > 0) return
+      if (
+        tab.forgotten ||
+        !tab.idleAllowed ||
+        !tab.send ||
+        !tab.pointer ||
+        tab.buttons !== 0 ||
+        tab.pendingActions > 0
+      ) {
+        return
+      }
       const abort = new AbortController()
       tab.idleAbort = abort
       const run = tab.queue.then(() => {
@@ -506,7 +603,15 @@ export function createHumanInput({
       tab.queue = run.catch(() => undefined)
       void tab.queue.then(() => {
         if (tab.idleAbort === abort) tab.idleAbort = undefined
-        if (abort.signal.aborted || tab.forgotten || tab.mouseDown || tab.pendingActions > 0) return
+        if (
+          abort.signal.aborted ||
+          tab.forgotten ||
+          !tab.idleAllowed ||
+          tab.buttons !== 0 ||
+          tab.pendingActions > 0
+        ) {
+          return
+        }
         armIdle(tab)
       })
     }, delay)
@@ -514,22 +619,30 @@ export function createHumanInput({
 
   function releaseTab(tab: TabState): void {
     tab.forgotten = true
-    clearIdleTimer(tab)
-    tab.idleAbort?.abort()
-    tab.idleAbort = undefined
+    stopIdle(tab)
   }
 
   async function paceKey({ tab, params }: { tab: TabState; params: Protocol.Input.DispatchKeyEventRequest }) {
-    // Playwright sends keyUp after Chrome acked keyDown, so the page already saw that keyDown.
-    // Gaps counted from here hold in the page, not only on the relay side.
     if (params.type === 'keyUp') {
-      tab.lastKeyAt = Date.now()
+      // Hold a key briefly, measured from its keydown.
+      const sinceKeyDown = Date.now() - tab.lastKeyAt
+      if (tab.lastKeyAt > 0 && sinceKeyDown < KEY_PAUSE_RESET_MS) {
+        await sleep(keyDwellMs() - sinceKeyDown)
+      }
+      tab.lastKeyUpAt = Date.now()
       return
     }
     if (params.type !== 'keyDown' && params.type !== 'rawKeyDown') return
-    const sinceLastKey = Date.now() - tab.lastKeyAt
-    const gap = random(30, 110) - sinceLastKey
-    if (gap > 0 && tab.lastKeyAt > 0 && sinceLastKey < 1000) await sleep(gap)
+    const now = Date.now()
+    const sinceLastKey = now - tab.lastKeyAt
+    if (tab.lastKeyAt > 0 && sinceLastKey < KEY_PAUSE_RESET_MS) {
+      const remaining = keyIntervalMs() - sinceLastKey
+      const sinceKeyUp = now - tab.lastKeyUpAt
+      const flight = tab.lastKeyUpAt > 0 && sinceKeyUp < KEY_PAUSE_RESET_MS
+        ? random(KEY_FLIGHT_MIN_MS, KEY_FLIGHT_MAX_MS) - sinceKeyUp
+        : 0
+      await sleep(Math.max(remaining, flight))
+    }
     tab.lastKeyAt = Date.now()
   }
 
@@ -546,24 +659,26 @@ export function createHumanInput({
       input,
       root,
       send,
+      clientId,
     }: {
       extensionId: string
       sessionId: string
       input: PacedInput
       root: boolean
       send: Send
+      clientId?: string
     }): Promise<void> {
       if (input.method === 'DOM.scrollIntoViewIfNeeded' && !root) {
         return Promise.resolve()
       }
       // Playwright does not always wait for a move before pressing, so one tab's input runs in order.
       const tab = tabState({ extensionId, sessionId })
-      clearIdleTimer(tab)
-      tab.idleAbort?.abort()
-      tab.idleAbort = undefined
+      stopIdle(tab)
       if (root) {
         tab.root = true
         tab.send = send
+        tab.idleAllowed = true
+        if (clientId) tab.ownerClientId = clientId
       }
       tab.pendingActions++
       const run = tab.queue
@@ -578,6 +693,26 @@ export function createHumanInput({
         })
       tab.queue = run.catch(() => undefined)
       return run
+    },
+
+    /** Stops idle drift for one tab until its next action, e.g. after navigation changes eligibility. */
+    cancelIdle({ extensionId, sessionId }: { extensionId: string; sessionId: string }) {
+      const tab = extensions.get(extensionId)?.get(sessionId)
+      if (!tab) return
+      tab.idleAllowed = false
+      stopIdle(tab)
+    },
+
+    /** Stops idle drift for every tab last used by a disconnected Playwright client. */
+    cancelClient({ clientId }: { clientId: string }) {
+      for (const tabs of extensions.values()) {
+        for (const tab of tabs.values()) {
+          if (tab.ownerClientId !== clientId) continue
+          tab.idleAllowed = false
+          tab.ownerClientId = undefined
+          stopIdle(tab)
+        }
+      }
     },
 
     /** Records a DOM.getContentQuads answer: Playwright measures an element right before it clicks it. */

@@ -98,6 +98,117 @@ test('idle pointer drift sends curved moves near the last action and stops on fo
   expect(events.length).toBe(countAfterForget)
 })
 
+test('idle drift waits for every held mouse button to be released', async () => {
+  const events: { type: string; x: number; y: number }[] = []
+  let resolveIdleDone: () => void = () => {}
+  const idleDone = new Promise<void>((resolve) => { resolveIdleDone = resolve })
+  const send = async (method: string, params: any) => {
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssLayoutViewport: { clientWidth: 320, clientHeight: 240 } }
+    }
+    if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved') events.push(params)
+    return {}
+  }
+  const humanInput = createHumanInput({
+    idleDelayRange: { minMs: 25, maxMs: 25 },
+    log: (message) => {
+      if (message.includes('[HumanInput] idle:')) resolveIdleDone()
+    },
+  })
+  const call = (params: Record<string, unknown>) => {
+    return humanInput.beforeInput({
+      extensionId: 'ext',
+      sessionId: 'tab',
+      root: true,
+      send,
+      clientId: 'client',
+      input: { method: 'Input.dispatchMouseEvent', params: params as any },
+    })
+  }
+  await call({ type: 'mouseMoved', x: 160, y: 120 })
+  await call({ type: 'mousePressed', x: 160, y: 120, button: 'left', buttons: 1 })
+  await call({ type: 'mousePressed', x: 160, y: 120, button: 'right', buttons: 3 })
+  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'right', buttons: 1 })
+  const countWithLeftHeld = events.length
+  await new Promise((resolve) => setTimeout(resolve, 70))
+  expect(events.length).toBe(countWithLeftHeld)
+  await call({ type: 'mouseReleased', x: 160, y: 120, button: 'left', buttons: 0 })
+  await idleDone
+  expect(events.length).toBeGreaterThan(countWithLeftHeld)
+  const countAfterIdle = events.length
+  humanInput.cancelClient({ clientId: 'client' })
+  await new Promise((resolve) => setTimeout(resolve, 70))
+  expect(events.length).toBe(countAfterIdle)
+})
+
+test('cancelling idle drift releases the action queue even when viewport metrics are pending', async () => {
+  let layoutCalls = 0
+  let resolveMetrics: (value: unknown) => void = () => {}
+  let resolveSecondMetrics: () => void = () => {}
+  const secondMetrics = new Promise<void>((resolve) => { resolveSecondMetrics = resolve })
+  const send = async (method: string, params: any) => {
+    if (method === 'Page.getLayoutMetrics') {
+      layoutCalls++
+      if (layoutCalls === 1) return { cssLayoutViewport: { clientWidth: 320, clientHeight: 240 } }
+      resolveSecondMetrics()
+      return new Promise((resolve) => { resolveMetrics = resolve })
+    }
+    return {}
+  }
+  const humanInput = createHumanInput({ idleDelayRange: { minMs: 5, maxMs: 5 } })
+  await humanInput.beforeInput({
+    extensionId: 'ext',
+    sessionId: 'tab',
+    root: true,
+    send,
+    clientId: 'client',
+    input: { method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 160, y: 120 } },
+  })
+  await secondMetrics
+  const keyDone = humanInput.beforeInput({
+    extensionId: 'ext',
+    sessionId: 'tab',
+    root: true,
+    send,
+    clientId: 'client',
+    input: { method: 'Input.dispatchKeyEvent', params: { type: 'keyDown', key: 'a' } as any },
+  })
+  await Promise.race([
+    keyDone,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('key input blocked by idle viewport request')), 200)),
+  ])
+  resolveMetrics({ cssLayoutViewport: { clientWidth: 320, clientHeight: 240 } })
+  humanInput.cancelClient({ clientId: 'client' })
+})
+
+test('rounded aim stays inside a one-pixel-wide quad', async () => {
+  const humanInput = createHumanInput()
+  const send = async (method: string) => {
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssLayoutViewport: { clientWidth: 320, clientHeight: 240 } }
+    }
+    return {}
+  }
+  const quad = [100, 70, 101, 70, 101, 90, 100, 90]
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const params: any = { type: 'mouseMoved', x: 100.5, y: 80 }
+    humanInput.rememberQuads({ extensionId: 'ext', sessionId: 'tab', quads: [quad] })
+    await humanInput.beforeInput({
+      extensionId: 'ext',
+      sessionId: 'tab',
+      root: true,
+      send,
+      clientId: 'client',
+      input: { method: 'Input.dispatchMouseEvent', params },
+    })
+    expect(params.x).toBeGreaterThanOrEqual(100)
+    expect(params.x).toBeLessThan(101)
+    expect(params.y).toBeGreaterThanOrEqual(70)
+    expect(params.y).toBeLessThan(90)
+  }
+  humanInput.forget({ extensionId: 'ext', sessionId: 'tab' })
+})
+
 describe('aimOffset', () => {
   it('stays inside a thin rotated element and skips other points', () => {
     // 200x4 px element rotated 45 degrees, as DOM.getContentQuads reports it
