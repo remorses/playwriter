@@ -39,6 +39,15 @@ type TabState = {
   pressedAt?: number
   lastKeyAt: number
   queue: Promise<void>
+  /** Last completed pointer position; idle drift stays within a small radius of it. */
+  idleAnchor?: Point
+  idleTimer?: ReturnType<typeof setTimeout>
+  idleAbort?: AbortController
+  send?: Send
+  root: boolean
+  mouseDown: boolean
+  pendingActions: number
+  forgotten: boolean
 }
 
 const PACED_METHODS = new Set<string>(['Input.dispatchKeyEvent', 'Input.dispatchMouseEvent', 'DOM.scrollIntoViewIfNeeded'])
@@ -88,6 +97,15 @@ export function shouldHumanizeInput({ patchright, url }: { patchright: boolean; 
   return patchright || isHumanizedSite(url)
 }
 
+const IDLE_DRIFT_MIN_DELAY_MS = 3000
+const IDLE_DRIFT_MAX_DELAY_MS = 7000
+const IDLE_DRIFT_MIN_DISTANCE_PX = 4
+const IDLE_DRIFT_MAX_DISTANCE_PX = 16
+const IDLE_MOVES_MIN = 1
+const IDLE_MOVES_MAX = 3
+const IDLE_MOVE_PAUSE_MIN_MS = 120
+const IDLE_MOVE_PAUSE_MAX_MS = 650
+
 const sleep = (ms: number) => (ms > 0 ? new Promise<void>((resolve) => setTimeout(resolve, ms)) : Promise.resolve())
 const random = (min: number, max: number) => min + Math.random() * (max - min)
 /** Normal-ish noise (sum of uniforms). */
@@ -95,6 +113,22 @@ const noise = (scale: number) => (Math.random() + Math.random() + Math.random() 
 /** Minimum-jerk position profile: slow start, fast middle, slow arrival. */
 const minimumJerk = (t: number) => t * t * t * (10 - 15 * t + 6 * t * t)
 const round1 = (value: number) => Math.round(value * 10) / 10
+const randomInt = (min: number, max: number) => Math.floor(random(min, max + 1))
+
+function waitForDelay({ delay, signal }: { delay: number; signal: AbortSignal }): Promise<void> {
+  if (delay <= 0 || signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, delay)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 function bezier(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
   const u = 1 - t
@@ -232,7 +266,13 @@ async function viewportSize(send: Send): Promise<{ width: number; height: number
 }
 
 /** One relay's human input state: pointer position and pacing per tab session. */
-export function createHumanInput({ log }: { log?: (message: string) => void } = {}) {
+export function createHumanInput({
+  log,
+  idleDelayRange = { minMs: IDLE_DRIFT_MIN_DELAY_MS, maxMs: IDLE_DRIFT_MAX_DELAY_MS },
+}: {
+  log?: (message: string) => void
+  idleDelayRange?: { minMs: number; maxMs: number }
+} = {}) {
   const extensions = new Map<string, Map<string, TabState>>()
 
   function tabState({ extensionId, sessionId }: { extensionId: string; sessionId: string }): TabState {
@@ -243,7 +283,15 @@ export function createHumanInput({ log }: { log?: (message: string) => void } = 
     }
     let tab = tabs.get(sessionId)
     if (!tab) {
-      tab = { arrivedAt: 0, lastKeyAt: 0, queue: Promise.resolve() }
+      tab = {
+        arrivedAt: 0,
+        lastKeyAt: 0,
+        queue: Promise.resolve(),
+        root: false,
+        mouseDown: false,
+        pendingActions: 0,
+        forgotten: false,
+      }
       tabs.set(sessionId, tab)
     }
     return tab
@@ -314,12 +362,17 @@ export function createHumanInput({ log }: { log?: (message: string) => void } = 
       // People settle on a target for a moment before pressing.
       await sleep(random(45, 130) - (Date.now() - tab.arrivedAt))
       tab.pressedAt = Date.now()
+      tab.mouseDown = true
     }
-    if (type === 'mouseReleased' && tab.pressedAt !== undefined) {
-      await sleep(random(60, 140) - (Date.now() - tab.pressedAt))
-      tab.pressedAt = undefined
+    if (type === 'mouseReleased') {
+      if (tab.pressedAt !== undefined) {
+        await sleep(random(60, 140) - (Date.now() - tab.pressedAt))
+        tab.pressedAt = undefined
+      }
+      tab.mouseDown = false
     }
     tab.pointer = target
+    tab.idleAnchor = target
   }
 
   /**
@@ -384,6 +437,88 @@ export function createHumanInput({ log }: { log?: (message: string) => void } = 
     log?.(`[HumanInput] scroll: ${Math.round(first)}px, wheel ${Math.round(scrolled)}px in ${Date.now() - started}ms`)
   }
 
+  function clearIdleTimer(tab: TabState): void {
+    if (tab.idleTimer !== undefined) {
+      clearTimeout(tab.idleTimer)
+      tab.idleTimer = undefined
+    }
+  }
+
+  /** Sends a few small curved moves near the last action, using the same CDP input path as real gestures. */
+  async function driftPointer({
+    tab,
+    send,
+    signal,
+  }: {
+    tab: TabState
+    send: Send
+    signal: AbortSignal
+  }): Promise<void> {
+    if (!tab.pointer || tab.mouseDown) return
+    const bounds = await viewportSize(send)
+    if (!bounds || signal.aborted) return
+    const anchor = clampPoint(tab.idleAnchor ?? tab.pointer, bounds)
+    const moves = randomInt(IDLE_MOVES_MIN, IDLE_MOVES_MAX)
+    let samples = 0
+    for (let move = 0; move < moves; move++) {
+      if (signal.aborted || tab.mouseDown) return
+      const angle = random(0, Math.PI * 2)
+      const distance = random(IDLE_DRIFT_MIN_DISTANCE_PX, IDLE_DRIFT_MAX_DISTANCE_PX)
+      const target = clampPoint({ x: anchor.x + Math.cos(angle) * distance, y: anchor.y + Math.sin(angle) * distance }, bounds)
+      const from = clampPoint(tab.pointer ?? target, bounds)
+      const path = trajectory(from, target)
+      for (const { point, delay } of path) {
+        if (signal.aborted || tab.mouseDown) return
+        const sample = clampPoint(point, bounds)
+        await pace(delay, () => {
+          return send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sample.x, y: sample.y })
+        })
+        tab.pointer = sample
+        samples++
+      }
+      if (signal.aborted || tab.mouseDown) return
+      await pace(random(8, 17), () => {
+        return send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y })
+      })
+      tab.pointer = target
+      samples++
+      if (move < moves - 1) {
+        await waitForDelay({ delay: random(IDLE_MOVE_PAUSE_MIN_MS, IDLE_MOVE_PAUSE_MAX_MS), signal })
+      }
+    }
+    log?.(`[HumanInput] idle: ${samples} points around ${round1(anchor.x)},${round1(anchor.y)}`)
+  }
+
+  function armIdle(tab: TabState): void {
+    clearIdleTimer(tab)
+    if (tab.forgotten || !tab.root || !tab.send || !tab.pointer || tab.mouseDown || tab.pendingActions > 0) return
+    const send = tab.send
+    const delay = random(idleDelayRange.minMs, idleDelayRange.maxMs)
+    tab.idleTimer = setTimeout(() => {
+      tab.idleTimer = undefined
+      if (tab.forgotten || !tab.send || !tab.pointer || tab.mouseDown || tab.pendingActions > 0) return
+      const abort = new AbortController()
+      tab.idleAbort = abort
+      const run = tab.queue.then(() => {
+        if (abort.signal.aborted) return
+        return driftPointer({ tab, send, signal: abort.signal })
+      })
+      tab.queue = run.catch(() => undefined)
+      void tab.queue.then(() => {
+        if (tab.idleAbort === abort) tab.idleAbort = undefined
+        if (abort.signal.aborted || tab.forgotten || tab.mouseDown || tab.pendingActions > 0) return
+        armIdle(tab)
+      })
+    }, delay)
+  }
+
+  function releaseTab(tab: TabState): void {
+    tab.forgotten = true
+    clearIdleTimer(tab)
+    tab.idleAbort?.abort()
+    tab.idleAbort = undefined
+  }
+
   async function paceKey({ tab, params }: { tab: TabState; params: Protocol.Input.DispatchKeyEventRequest }) {
     // Playwright sends keyUp after Chrome acked keyDown, so the page already saw that keyDown.
     // Gaps counted from here hold in the page, not only on the relay side.
@@ -423,11 +558,24 @@ export function createHumanInput({ log }: { log?: (message: string) => void } = 
       }
       // Playwright does not always wait for a move before pressing, so one tab's input runs in order.
       const tab = tabState({ extensionId, sessionId })
-      const run = tab.queue.then(() => {
-        if (input.method === 'Input.dispatchKeyEvent') return paceKey({ tab, params: input.params })
-        if (input.method === 'DOM.scrollIntoViewIfNeeded') return scrollToward({ tab, params: input.params, send })
-        return paceMouse({ tab, params: input.params, send, root })
-      })
+      clearIdleTimer(tab)
+      tab.idleAbort?.abort()
+      tab.idleAbort = undefined
+      if (root) {
+        tab.root = true
+        tab.send = send
+      }
+      tab.pendingActions++
+      const run = tab.queue
+        .then(() => {
+          if (input.method === 'Input.dispatchKeyEvent') return paceKey({ tab, params: input.params })
+          if (input.method === 'DOM.scrollIntoViewIfNeeded') return scrollToward({ tab, params: input.params, send })
+          return paceMouse({ tab, params: input.params, send, root })
+        })
+        .finally(() => {
+          tab.pendingActions--
+          if (tab.pendingActions === 0) armIdle(tab)
+        })
       tab.queue = run.catch(() => undefined)
       return run
     },
@@ -443,9 +591,12 @@ export function createHumanInput({ log }: { log?: (message: string) => void } = 
     /** Drops state of one tab session, or of every tab of an extension connection. */
     forget({ extensionId, sessionId }: { extensionId: string; sessionId?: string }) {
       if (sessionId === undefined) {
+        for (const tab of extensions.get(extensionId)?.values() ?? []) releaseTab(tab)
         extensions.delete(extensionId)
         return
       }
+      const tab = extensions.get(extensionId)?.get(sessionId)
+      if (tab) releaseTab(tab)
       extensions.get(extensionId)?.delete(sessionId)
     },
   }

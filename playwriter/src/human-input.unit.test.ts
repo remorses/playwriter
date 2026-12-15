@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from 'vitest'
-import { aimOffset, isHumanizedSite } from './human-input.js'
+import { aimOffset, createHumanInput, isHumanizedSite } from './human-input.js'
 
 test('input is humanized on listed sites, their subdomains and country sites', () => {
   const urls = [
@@ -46,6 +46,56 @@ test('input is humanized on listed sites, their subdomains and country sites', (
       "not a url": false,
     }
   `)
+})
+
+test('idle pointer drift sends curved moves near the last action and stops on forget', async () => {
+  const events: { type: string; x: number; y: number }[] = []
+  let actionDone = false
+  let resolveFirstIdle: () => void = () => {}
+  let resolveIdleDone: () => void = () => {}
+  const firstIdle = new Promise<void>((resolve) => { resolveFirstIdle = resolve })
+  const idleDone = new Promise<void>((resolve) => { resolveIdleDone = resolve })
+  const send = async (method: string, params: any) => {
+    if (method === 'Page.getLayoutMetrics') {
+      return { cssLayoutViewport: { clientWidth: 320, clientHeight: 240 } }
+    }
+    if (method === 'Input.dispatchMouseEvent') {
+      events.push(params)
+      if (actionDone) resolveFirstIdle()
+    }
+    return {}
+  }
+  const humanInput = createHumanInput({
+    idleDelayRange: { minMs: 20, maxMs: 20 },
+    log: (message) => {
+      if (message.includes('[HumanInput] idle:')) resolveIdleDone()
+    },
+  })
+  await humanInput.beforeInput({
+    extensionId: 'ext',
+    sessionId: 'tab',
+    root: true,
+    send,
+    input: { method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 160, y: 120 } },
+  })
+  const actionMoves = events.length
+  actionDone = true
+  await firstIdle
+  await idleDone
+  const idleMoves = events.slice(actionMoves)
+  expect(idleMoves.length).toBeGreaterThan(1)
+  expect(idleMoves.every((event) => event.type === 'mouseMoved')).toBe(true)
+  for (const event of idleMoves) {
+    expect(event.x).toBeGreaterThanOrEqual(0)
+    expect(event.x).toBeLessThan(320)
+    expect(event.y).toBeGreaterThanOrEqual(0)
+    expect(event.y).toBeLessThan(240)
+    expect(Math.hypot(event.x - 160, event.y - 120)).toBeLessThan(30)
+  }
+  humanInput.forget({ extensionId: 'ext', sessionId: 'tab' })
+  const countAfterForget = events.length
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  expect(events.length).toBe(countAfterForget)
 })
 
 describe('aimOffset', () => {

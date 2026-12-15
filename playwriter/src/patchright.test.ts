@@ -220,13 +220,24 @@ describe('Patchright and verification pages', () => {
             const gaps = keys.slice(1).map((t, i) => t - keys[i]);
             return { moves: moves.length, keys: keys.length, minGap: Math.min(...gaps) };
           });
+          let idleMoves = 0;
+          if (${JSON.stringify(patchright)}) {
+            const beforeIdle = await page.evaluate(() => moves.length);
+            await page.waitForFunction((count) => moves.length > count, beforeIdle, { timeout: 10000 });
+            idleMoves = (await page.evaluate(() => moves.length)) - beforeIdle;
+          }
           await page.close();
-          return measured;
+          return { ...measured, idleMoves };
         `,
       })
       await post('/cli/session/delete', { sessionId: session.id })
       const read = (name: string) => Number(new RegExp(`${name}: ([\\d.]+)`).exec(result.text)?.[1])
-      return { moves: read('moves'), keys: read('keys'), minGap: read('minGap') }
+      return {
+        moves: read('moves'),
+        keys: read('keys'),
+        minGap: read('minGap'),
+        idleMoves: read('idleMoves'),
+      }
     }
 
     // Playwright alone sends 1 move per mouse.move/click; the relay adds a path of samples
@@ -234,10 +245,12 @@ describe('Patchright and verification pages', () => {
     expect(on.moves).toBeGreaterThan(10)
     expect(on.keys).toBe(5)
     expect(on.minGap).toBeGreaterThan(25)
+    expect(on.idleMoves).toBeGreaterThan(0)
 
     const playwright = await measureInput(false)
     expect(playwright.moves).toBeLessThanOrEqual(3)
     expect(playwright.keys).toBe(5)
+    expect(playwright.idleMoves).toBe(0)
   }, 60000)
 
   it('Patchright reads page logs on demand without duplicates, bindings and workers keep working', async () => {
