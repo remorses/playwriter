@@ -520,7 +520,8 @@ export async function startPlayWriterCDPRelayServer({
   // one, and the relay deletes it and closes its tabs once no client was connected for idleTimeoutMs.
   // See plans/decisions/idle-named-sessions.md.
   const namedSessions = new Map<string, string>()
-  const idleSessions = new Map<string, { idleTimeoutMs: number; timer?: ReturnType<typeof setTimeout> }>()
+  // libTabs: targetIds of tabs the library opened. Idle close closes only these, never tabs the user opened.
+  const idleSessions = new Map<string, { idleTimeoutMs: number; libTabs: Set<string>; timer?: ReturnType<typeof setTimeout> }>()
   const namedSessionKey = ({ extensionId, name }: { extensionId: string; name: string }) => `${extensionId}\0${name}`
 
   function sessionHasClients(sessionId: string): boolean {
@@ -554,17 +555,48 @@ export async function startPlayWriterCDPRelayServer({
         return
       }
       logger?.log(pc.yellow(`[session ${sessionId}] No client for ${idle.idleTimeoutMs}ms, deleting it and closing its tabs`))
-      deleteSession({ sessionId, closeCreatedTabs: true }).then(
-        ({ warning }) => {
-          if (warning) {
-            logger?.log(pc.yellow(`[session ${sessionId}] ${warning}`))
-          }
-        },
-        (error) => {
+      // Forget first, so a session/new arriving while tabs close creates a fresh session
+      forgetSession(sessionId)
+      closeLibTabs({ sessionId, targetIds: [...idle.libTabs] })
+        .then(() => deleteSession({ sessionId, closeCreatedTabs: false }))
+        .catch((error) => {
           logger?.error(`[session ${sessionId}] Idle delete failed:`, error)
-        },
-      )
+        })
     }, idle.idleTimeoutMs)
+  }
+
+  // A page that attaches with an idle session's key while one of its clients is connected was opened by
+  // the library (newPage, or a popup its code opened). Popups the user opens between runs are not recorded.
+  function rememberLibTab({ ownerKey, targetId }: { ownerKey?: string; targetId: string }) {
+    const prefix = `${relayInstanceId}:`
+    if (!ownerKey?.startsWith(prefix)) {
+      return
+    }
+    const sessionId = ownerKey.slice(prefix.length)
+    if (sessionHasClients(sessionId)) {
+      idleSessions.get(sessionId)?.libTabs.add(targetId)
+    }
+  }
+
+  // Tabs dragged out of the group are detached, so they are no longer connected and stay open
+  async function closeLibTabs({ sessionId, targetIds }: { sessionId: string; targetIds: string[] }) {
+    const extensionId = executorManager?.getSession(sessionId)?.getSessionMetadata().extensionId
+    const conn = extensionId ? getExtensionConnection(extensionId) : null
+    if (!extensionId || !conn) {
+      return
+    }
+    const connected = new Set([...conn.connectedTargets.values()].map((target) => target.targetId))
+    await Promise.allSettled(
+      targetIds
+        .filter((targetId) => connected.has(targetId))
+        .map((targetId) => {
+          return sendToExtension({
+            extensionId,
+            method: 'forwardCDPCommand',
+            params: { method: 'Target.closeTarget', params: { targetId }, source: 'server' },
+          })
+        }),
+    )
   }
 
   // Sync, so a session/new running meanwhile never reuses a session that is being deleted
@@ -2453,6 +2485,9 @@ export async function startPlayWriterCDPRelayServer({
                   ownerKey: targetOwnerKey,
                 }),
               )
+              if (targetParams.targetInfo.type === 'page') {
+                rememberLibTab({ ownerKey: targetOwnerKey, targetId: targetParams.targetInfo.targetId })
+              }
 
               const cachedDownloadBehavior = extensionDownloadBehavior.get(connectionId)
               if (cachedDownloadBehavior && targetParams.targetInfo.type === 'page') {
@@ -3493,7 +3528,7 @@ export async function startPlayWriterCDPRelayServer({
       namedSessions.set(nameKey, id)
     }
     if (idleTimeoutMs !== undefined) {
-      idleSessions.set(id, { ...idleSessions.get(id), idleTimeoutMs })
+      idleSessions.set(id, { libTabs: new Set(), ...idleSessions.get(id), idleTimeoutMs })
     }
     // The caller connects right after this response; a full countdown covers that gap
     startIdleTimer(id)

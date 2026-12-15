@@ -6,6 +6,9 @@
 - (agent) Named and idle sessions are not shared like other SDK sessions: their tabs are private, else another session could use a tab the idle timer then closes. Processes share a tab by reusing the session, so other agents neither see it nor keep it alive.
 - (agent) The SDK only skips the delete on `close()` when the relay echoes `idleTimeoutMs`. Old relays: `close()` deletes the session and closes its tabs. No extension change: closing uses `closeTabsForKey`.
 - (agent) `sessionName` without `idleTimeoutMs` is refused in the SDK, because `close()` would delete a session other processes reuse. `closeTabsOnEnd` with `idleTimeoutMs` is refused too.
+- User, 2026-12-15: "not actually close the tab if the tab was opened by the user manually clicking ... only if the tab was opened in this group name only, by the lib itself."
+- (agent) The relay records page targets that attach with the session's key while one of its clients is connected (`newPage()` and popups the code opens). Idle close sends `Target.closeTarget` for those still connected, then deletes the session without `closeTabsForKey`. Popups the user opens between runs are not recorded; a tab dragged out of the group is detached and skipped. Works with every extension version.
+- Lost: a popup the user opens while a run is connected counts as a library tab. A library tab dragged into another Playwriter group still closes.
 - Rejected: a reaper process per skill (duplicated, races new runs), `window.close()` timers in the page (Chrome blocks them), a per-tab CDP activity timer in the relay or extension (any connect resets it).
 - Lost: a relay restart forgets the session, so its tabs stay open. A client of the CLI executor (`playwriter -s <id> -e`) on a named session counts as connected until the session is deleted.
 - Lives in: `playwriter/src/cdp-relay.ts` (`startIdleTimer`, `forgetSession`, `deleteSession`), `playwriter/src/relay-client.ts` (`connectViaExtension`).

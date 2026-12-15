@@ -476,12 +476,12 @@ describe('Session tab groups', () => {
     expect(cleaned.some((g) => g.title === 'agent-shared')).toBe(false)
   }, 60000)
 
-  it('a named idle session outlives disconnects, is reused by name, keeps its tabs private and closes them when idle', async () => {
+  it('a named idle session outlives disconnects, is reused by name, keeps its tabs private and closes only library tabs when idle', async () => {
     const newNamedSession = async () => {
       const response = await fetch(`${SERVER_URL}/cli/session/new`, {
         method: 'POST',
         headers: JSON_HEADERS,
-        body: JSON.stringify({ client: 'sdk', name: 'idle-test', idleTimeoutMs: 1000, tabGroup: 'agent-idle' }),
+        body: JSON.stringify({ client: 'sdk', name: 'idle-test', idleTimeoutMs: 3000, tabGroup: 'agent-idle' }),
       })
       return (await response.json()) as { id: string; idleTimeoutMs?: number; reused?: boolean }
     }
@@ -495,8 +495,37 @@ describe('Session tab groups', () => {
     await page.goto('about:blank')
     await page.evaluate(() => {
       document.title = 'idle-tab'
+      document.body.innerHTML =
+        '<a href="about:blank#user" target="_blank" style="display:block;width:200px;height:200px">open</a>'
     })
+    // a popup the library opens belongs to it and closes with it
+    await Promise.all([page.waitForEvent('popup'), page.evaluate(() => window.open('about:blank#lib'))])
     await firstBrowser.close()
+
+    // the user clicks a target=_blank link between runs: that tab must stay open
+    const serviceWorker = await getExtensionServiceWorker(testCtx!.browserContext)
+    await serviceWorker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ title: 'idle-tab' })
+      for (const type of ['mousePressed', 'mouseReleased'] as const) {
+        await chrome.debugger.sendCommand({ tabId: tab.id! }, 'Input.dispatchMouseEvent', {
+          type,
+          x: 50,
+          y: 50,
+          button: 'left',
+          clickCount: 1,
+        })
+      }
+    })
+    // the popup must be attached before the next run connects, else it counts as a library tab
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const connected = await serviceWorker.evaluate(() => {
+        return [...globalThis.getExtensionState().tabs.values()].filter((tab) => {
+          return tab.groupTitle === 'agent-idle' && tab.state === 'connected'
+        }).length
+      })
+      if (connected === 3) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
 
     // the next process gets the same session and still finds the tab
     const second = await newNamedSession()
@@ -522,7 +551,7 @@ describe('Session tab groups', () => {
       seenByOtherSession: otherTitles.text.includes('idle-tab'),
     }).toMatchInlineSnapshot(`
       {
-        "idleTimeoutMs": 1000,
+        "idleTimeoutMs": 3000,
         "reused": [
           false,
           true,
@@ -533,10 +562,21 @@ describe('Session tab groups', () => {
       }
     `)
 
-    const groups = await waitForGroups((g) => !g.some((group) => group.title === 'agent-idle'))
-    expect(groups.some((g) => g.title === 'agent-idle')).toBe(false)
+    await waitForGroups((g) => g.find((group) => group.title === 'agent-idle')?.tabCount === 1)
+    const leftUrls = await serviceWorker.evaluate(async () => {
+      const [group] = await chrome.tabGroups.query({ title: 'agent-idle' })
+      const tabs = group ? await chrome.tabs.query({ groupId: group.id }) : []
+      return tabs.map((tab) => tab.url)
+    })
+    expect(leftUrls).toEqual(['about:blank#user'])
     const { sessions } = (await fetch(`${SERVER_URL}/cli/sessions`).then((r) => r.json())) as { sessions: Array<{ id: string }> }
     expect(sessions.some((s) => s.id === first.id)).toBe(false)
+
+    await serviceWorker.evaluate(async () => {
+      const [group] = await chrome.tabGroups.query({ title: 'agent-idle' })
+      const tabs = group ? await chrome.tabs.query({ groupId: group.id }) : []
+      await Promise.all(tabs.map((tab) => chrome.tabs.remove(tab.id!)))
+    })
 
     await fetch(`${SERVER_URL}/cli/session/delete`, {
       method: 'POST',

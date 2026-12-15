@@ -206,6 +206,7 @@ run 2 ──▶ session/new name=shop ──▶ same session, same tab   ──�
 ```
 
 - `close()` only disconnects. The relay keeps the session and its tabs while any process is connected, and deletes both once nothing was connected for `idleTimeoutMs` (minimum 1000).
+- Idle close only closes tabs a run opened: `newPage()` and popups opened while a process was connected. Tabs the user opens from them between runs stay open, and so does a tab the user drags out of the group.
 - Tabs of a session with `idleTimeoutMs` are **private**: only connections to that session see them, so other agents cannot use them or keep them open.
 - `sessionName` needs `idleTimeoutMs`, and `idleTimeoutMs` cannot be combined with `closeTabsOnEnd`.
 - A relay restart forgets the session, so its tabs stay open. Relays older than this feature ignore both options: `close()` then deletes the session and closes its tabs.
