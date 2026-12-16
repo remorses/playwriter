@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
 import {
   shouldAutoReturn,
   wrapCode,
@@ -6,7 +9,9 @@ import {
   formatConsoleLogs,
   boundExecuteOutput,
   searchSnapshot,
+  resolveOptionPath,
 } from './executor.js'
+import { getRelaySpawnCwd } from './relay-client.js'
 
 describe('searchSnapshot', () => {
   const snapshot = Array.from({ length: 40 }, (_, i) => `- button "Item ${i}"`).join('\n')
@@ -247,5 +252,61 @@ describe('isPlaywrightChannelOwner', () => {
     expect(isPlaywrightChannelOwner({ _type: 'x', _guid: 'y' })).toBe(false)
     // _type must be a string
     expect(isPlaywrightChannelOwner({ _type: 123, _guid: 'y', _connection: {} })).toBe(false)
+  })
+})
+
+describe('resolveOptionPath', () => {
+  const baseDir = path.resolve(os.tmpdir(), 'playwriter-session-cwd')
+
+  it('resolves relative path options against session cwd without mutating input', () => {
+    const input = { path: 'rel/dir/shot.png', fullPage: true }
+    const resolved = resolveOptionPath(input, baseDir)
+    expect(resolved).toEqual({
+      path: path.resolve(baseDir, 'rel/dir/shot.png'),
+      fullPage: true,
+    })
+    expect(input.path).toBe('rel/dir/shot.png')
+  })
+
+  it('leaves absolute paths untouched', () => {
+    const absPath = path.resolve(os.tmpdir(), 'other', 'shot.png')
+    const input = { path: absPath, type: 'png' as const }
+    expect(resolveOptionPath(input, baseDir)).toBe(input)
+  })
+
+  it('returns options unchanged when baseDir or path is absent', () => {
+    const input = { path: 'shot.png' }
+    const withoutPath: { path?: string; fullPage: boolean } = { fullPage: true }
+    expect(resolveOptionPath(undefined, baseDir)).toBeUndefined()
+    expect(resolveOptionPath(withoutPath, baseDir)).toBe(withoutPath)
+    expect(resolveOptionPath({ path: '' }, baseDir)).toEqual({ path: '' })
+    expect(resolveOptionPath(input, null)).toBe(input)
+  })
+})
+
+describe('getRelaySpawnCwd', () => {
+  it('returns the existing home directory instead of inheriting process.cwd()', () => {
+    const homeDir = os.homedir()
+    expect(getRelaySpawnCwd()).toBe(homeDir)
+  })
+
+  it('falls back to os.tmpdir() when os.homedir() does not exist', () => {
+    const existsSpy = vi.spyOn(fs, 'existsSync').mockReturnValueOnce(false)
+    try {
+      expect(getRelaySpawnCwd()).toBe(os.tmpdir())
+    } finally {
+      existsSpy.mockRestore()
+    }
+  })
+
+  it('falls back to os.tmpdir() when os.homedir() throws', () => {
+    const homeSpy = vi.spyOn(os, 'homedir').mockImplementationOnce(() => {
+      throw new Error('no home')
+    })
+    try {
+      expect(getRelaySpawnCwd()).toBe(os.tmpdir())
+    } finally {
+      homeSpy.mockRestore()
+    }
   })
 })

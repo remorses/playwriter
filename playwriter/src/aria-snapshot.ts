@@ -1695,12 +1695,14 @@ export async function screenshotWithAccessibilityLabels({
   locator,
   interactiveOnly = true,
   collector,
+  cwd,
   logger,
 }: {
   page: Page
   locator?: Locator
   interactiveOnly?: boolean
   collector: ScreenshotResult[]
+  cwd?: string | null
   logger?: { info?: (...args: unknown[]) => void; error?: (...args: unknown[]) => void }
 }): Promise<{ refToLocator: Map<string, string> }> {
   const log = logger?.info ?? logger?.error
@@ -1715,8 +1717,8 @@ export async function screenshotWithAccessibilityLabels({
   const random = Math.random().toString(36).slice(2, 6)
   const filename = `playwriter-screenshot-${timestamp}-${random}.png`
 
-  // Use ./tmp folder (gitignored) instead of system temp
-  const tmpDir = path.join(process.cwd(), 'tmp')
+  // Use ./tmp folder (gitignored) relative to the session cwd instead of system temp
+  const tmpDir = path.join(cwd || process.cwd(), 'tmp')
   if (!fs.existsSync(tmpDir)) {
     fs.mkdirSync(tmpDir, { recursive: true })
   }

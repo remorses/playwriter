@@ -240,6 +240,25 @@ function pageFromFrame(
   return undefined
 }
 
+/**
+ * Resolve a relative `path` option against the session cwd before passing it to
+ * Playwright. Because the shared relay runs in a stable cwd (e.g. os.homedir()),
+ * relative paths like `page.screenshot({ path: 'shots/a.png' })` would otherwise
+ * resolve against the relay process cwd instead of the session cwd (issue #156).
+ */
+export function resolveOptionPath<T extends { path?: string } | undefined>(
+  options: T,
+  baseDir: string | null,
+): T {
+  if (!baseDir || !options || typeof options.path !== 'string' || options.path.length === 0) {
+    return options
+  }
+  if (path.isAbsolute(options.path)) {
+    return options
+  }
+  return { ...options, path: path.resolve(baseDir, options.path) }
+}
+
 /** The sandbox has no default page: helpers need a page, or a locator/frame that owns one. */
 export function resolveSandboxPage(options: {
   helper: string
@@ -983,6 +1002,14 @@ export class PlaywrightExecutor {
     page.waitForTimeout = (timeout) => {
       this.fixedWaitMs += timeout
       return waitForTimeout(timeout)
+    }
+    const screenshot = page.screenshot.bind(page)
+    page.screenshot = (options) => {
+      return screenshot(resolveOptionPath(options, this.sessionCwd))
+    }
+    const pdf = page.pdf.bind(page)
+    page.pdf = (options) => {
+      return pdf(resolveOptionPath(options, this.sessionCwd))
     }
     page.on('crash', () => {
       const keys = this.stateKeysForPage(page)
@@ -1894,6 +1921,7 @@ export class PlaywrightExecutor {
         const targetPage = resolveSandboxPage({ helper: 'screenshotWithAccessibilityLabels', page: options?.page })
         const { refToLocator } = await screenshotWithAccessibilityLabels({
           ...options,
+          cwd: this.sessionCwd,
           collector: screenshotCollector,
           logger: {
             info: (...args) => {

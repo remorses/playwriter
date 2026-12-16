@@ -4,6 +4,8 @@
  */
 
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pc from 'picocolors'
@@ -368,6 +370,23 @@ export function getExtensionOutdatedWarning(extensionPlaywriterVersion: string |
   return null
 }
 
+/**
+ * Choose a stable working directory for the detached relay daemon so it does not
+ * inherit a short-lived caller cwd (for example a git worktree that is later
+ * deleted while the relay is still running; see issue #156).
+ */
+export function getRelaySpawnCwd(): string {
+  try {
+    const homeDir = os.homedir()
+    if (homeDir && fs.existsSync(homeDir)) {
+      return homeDir
+    }
+  } catch {
+    // Fall back to os.tmpdir() when home directory lookup fails.
+  }
+  return os.tmpdir()
+}
+
 export interface EnsureRelayServerOptions {
   logger?: { log: (...args: any[]) => void }
   /** If true, will drain and restart an older relay. Default: true */
@@ -433,6 +452,7 @@ async function ensureRelayServerImpl(options: EnsureRelayServerOptions = {}): Pr
   const serverProcess = spawn(isRunningFromSource ? 'tsx' : process.execPath, [scriptPath], {
     detached: true,
     stdio: 'ignore',
+    cwd: getRelaySpawnCwd(),
     env: { ...process.env, ...additionalEnv },
   })
 
