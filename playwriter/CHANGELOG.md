@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0
+
+1. **Find an open Chrome tab without attaching to every tab.** Use `const tabs = await listAllTabs()`, then `await tab.page()` to attach or `await tab.close()` to close it. The SDK exports `listAllTabs({ context })`. Requires extension 0.0.181. Other sessions’ private tabs stay hidden. Remote control does not support this feature.
+2. **Close idle tabs automatically.** `await context.newPage({ idleTimeoutMs: 600_000 })` closes the tab after ten minutes of session inactivity. Hand it off to keep it open. SDK idle cleanup leaves tabs you open between runs alone.
+3. Patchright uses more natural key timing and small idle pointer movements. Drift stops when you resume input, navigate or disconnect.
+4. A single execution that loads the same public site in more than two tabs now shows a warning.
+5. Deleting the folder where you started the relay no longer stalls screenshots and later connections. Failed temporary folder creation no longer leaves stale clients. [#156](https://github.com/remorses/playwriter/issues/156)
+6. CSS edits with `dryRun: true` leave the stylesheet untouched. Thanks @bardrop for [#150](https://github.com/remorses/playwriter/pull/150).
+
 ## 0.15.1
 
 1. **Tabs of `sessionName`/`idleTimeoutMs` sessions keep focus emulation**: the page sees `document.hasFocus()` true and a visible document, so bot checks like Cloudflare's "Just a moment" page finish in the background tab, as they do for other SDK sessions.
