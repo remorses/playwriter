@@ -303,10 +303,12 @@ export class Editor {
     dryRun = false,
   ): Promise<EditResult> {
     if ('styleSheetId' in id) {
-      await this.cdp.send('CSS.setStyleSheetText', { styleSheetId: id.styleSheetId, text: content })
-      if (!dryRun) {
-        this.sourceCache.set(id.styleSheetId, content)
+      // CDP has no dry run for stylesheets, so a dry run must not touch the page
+      if (dryRun) {
+        return { success: true }
       }
+      await this.cdp.send('CSS.setStyleSheetText', { styleSheetId: id.styleSheetId, text: content })
+      this.sourceCache.set(id.styleSheetId, content)
       return { success: true }
     }
 
