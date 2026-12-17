@@ -361,6 +361,10 @@ export function getRemoteExtensionMethodRejection(method: string): string | null
   if (method === 'releaseTab') {
     return 'releasePage() is not available over Remote control.'
   }
+  // Every local tab, including tabs the user never shared
+  if (method === 'listAllTabs' || method === 'closeTab' || method === 'attachTab') {
+    return 'listAllTabs() is not available over Remote control.'
+  }
   if (method === 'ghost-browser') {
     return 'Ghost Browser APIs are not available over Remote control.'
   }

@@ -366,6 +366,50 @@ export type ReleaseTabResult = {
   success: boolean
 }
 
+/** Sent by the relay for `listAllTabs()`. The extension reads every tab with chrome.tabs and
+ *  chrome.debugger.getTargets, without attaching. Old extensions reply `{id}` with no result. */
+export type ListAllTabsMessage = {
+  id: number
+  method: 'listAllTabs'
+  params: {}
+}
+
+export type BrowserTabInfo = {
+  /** CDP target id, the same id `page.targetId()` returns once the tab is attached */
+  targetId: string
+  url: string
+  title: string
+  active: boolean
+  pinned: boolean
+  windowId: number
+  /** Title of the Chrome tab group the tab is in */
+  group?: string
+  /** Playwriter's debugger is attached, so the tab is already a Page */
+  attached: boolean
+}
+
+export type ListAllTabsResult = {
+  tabs: BrowserTabInfo[]
+}
+
+/** Sent by the relay for `tab.close()`. Closes the tab with `targetId`, attached or not. */
+export type CloseTabMessage = {
+  id: number
+  method: 'closeTab'
+  params: { targetId: string }
+}
+
+/** Sent by the relay for `tab.page()`. Attaches the tab like an extension icon click: it joins
+ *  the default group and is shared with every session. */
+export type AttachTabMessage = {
+  id: number
+  method: 'attachTab'
+  params: { targetId: string }
+}
+
+export type TabActionResult = {
+  success: boolean
+}
 export type CreateInitialTabParams = {
   /** Tab group title the auto-created tab joins (default 'playwriter') */
   tabGroup?: string

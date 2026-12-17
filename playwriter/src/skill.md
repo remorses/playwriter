@@ -834,13 +834,14 @@ await state.page.goto('https://example.com')
 
 **User points to an existing tab:**
 
-Use a page from `context.pages()` only if the user asks you to control a tab they already opened (e.g., they're logged into an app, or they mention its URL or content). Find it by URL and take the **last** match. `context.pages()` is ordered oldest first, so the last match is the most recently opened tab:
+Use an existing tab only if the user asks you to control a tab they already opened (e.g., they're logged into an app, or they mention its URL or content). `context.pages()` has only tabs Playwriter is attached to. `listAllTabs()` lists **every** open tab without attaching (`{ id, url, title, active, pinned, windowId, group, attached, page(), close() }`). `await tab.page()` attaches that one tab and returns a real Page, like the user clicking the extension icon on it. Tabs come in window and tab strip order:
 
 ```js
-state.page = context.pages().findLast((p) => p.url().includes('myapp.com'))
-if (!state.page) throw new Error('No myapp.com tab found. Ask the user to enable playwriter on it.')
+state.page = await (await listAllTabs()).find((t) => t.url.includes('myapp.com'))?.page()
+if (!state.page) throw new Error('No myapp.com tab is open.')
 ```
 
+Also use `listAllTabs()` when the user asks about their tabs (find, group, close). `tab.close()` loses unsaved work in that tab: show the list and ask before closing many tabs. Not available over Remote control.
 **Handle page closures gracefully:**
 
 The user may close your page by accident (e.g., closing a tab in Chrome). Check before using it and recreate if needed:

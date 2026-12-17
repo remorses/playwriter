@@ -719,6 +719,81 @@ describe('Session tab groups', () => {
     }
   }, 60000)
 
+  it('listAllTabs lists tabs the user never shared, attaches one as a real Page and closes another', async () => {
+    const userA = await testCtx!.browserContext.newPage()
+    const userB = await testCtx!.browserContext.newPage()
+    await userA.setContent('<title>user-a</title>')
+    await userB.setContent('<title>user-b</title>')
+
+    const response = await fetch(`${SERVER_URL}/cli/session/new`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({}),
+    })
+    const sessionId = ((await response.json()) as { id: string }).id
+    const otherSessionId = await fetch(`${SERVER_URL}/cli/session/new`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ tabGroup: 'agent-private' }),
+    }).then(async (r) => ((await r.json()) as { id: string }).id)
+    const privateTab = await executeCli({
+      sessionId: otherSessionId,
+      code: js`
+        state.page = await context.newPage()
+        await state.page.setContent('<title>private-tab</title>')
+        return state.page.targetId()
+      `,
+    })
+    const privateTargetId = privateTab.text.replace('[return value] ', '').trim()
+    const result = await executeCli({
+      sessionId,
+      code: js`
+        // A second browser session must not break the one listAllTabs() cached first
+        await listAllTabs()
+        const cdp = await context.browser().newBrowserCDPSession()
+        const closePrivate = await cdp
+          .send('Playwriter.closeTab', { targetId: ${JSON.stringify(privateTargetId)} })
+          .then(() => 'closed', (e) => e.message.replace(/[0-9A-F]{32}/, '<targetId>'))
+        const userTabs = async () => (await listAllTabs()).filter((t) => t.title.startsWith('user-'))
+        const tabs = await userTabs()
+        const a = tabs.find((t) => t.title === 'user-a')
+        const b = tabs.find((t) => t.title === 'user-b')
+        const before = tabs.map((t) => t.title + ' attached=' + t.attached)
+        const page = await a.page()
+        await b.close()
+        return JSON.stringify({
+          closePrivate,
+          listsPrivate: (await listAllTabs()).some((t) => t.title === 'private-tab'),
+          before,
+          title: await page.title(),
+          sameId: page.targetId() === a.id,
+          inPages: context.pages().includes(page),
+          samePageAgain: (await a.page()) === page,
+          after: (await userTabs()).map((t) => t.title + ' attached=' + t.attached),
+        }, null, 2)
+      `,
+    })
+    expect(result.text).toMatchInlineSnapshot(`
+      "[return value] {
+        "closePrivate": "cdpSession.send: Protocol error (Playwriter.closeTab): Tab <targetId> belongs to another Playwriter session",
+        "listsPrivate": false,
+        "before": [
+          "user-a attached=false",
+          "user-b attached=false"
+        ],
+        "title": "user-a",
+        "sameId": true,
+        "inPages": true,
+        "samePageAgain": true,
+        "after": [
+          "user-a attached=true"
+        ]
+      }"
+    `)
+    await userA.close()
+    await executeCli({ sessionId: otherSessionId, code: js`await state.page.close()` })
+  }, 60000)
+
   it('a session sees only its own tabs and popups plus toggled tabs, also after reconnecting', async () => {
     const newSession = async () => {
       const response = await fetch(`${SERVER_URL}/cli/session/new`, {

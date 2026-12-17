@@ -12,6 +12,8 @@ import type {
   UpdateTabGroupResult,
   CloseTabsForKeyResult,
   ReleaseTabResult,
+  ListAllTabsResult,
+  TabActionResult,
 } from './protocol.js'
 import {
   DEFAULT_TAB_GROUP_TITLE,
@@ -140,6 +142,8 @@ function isRestrictedTarget(targetInfo: Protocol.Target.TargetInfo): boolean {
 // NOTE: *ExtraInfo events feed Playwright's ResponseExtraInfoTracker for request/response.allHeaders().
 // webSocketFrame* events feed page.on('websocket') frame events. Both must be forwarded.
 const MAX_SESSION_NAME_LENGTH = 100
+/** Prefix of the virtual session ids returned for Target.attachToBrowserTarget (browser.newBrowserCDPSession()) */
+const BROWSER_SESSION_PREFIX = 'playwriter-browser-'
 const MIN_SESSION_IDLE_TIMEOUT_MS = 1_000
 // setTimeout fires at once for longer delays
 const MAX_TIMER_MS = 2_147_483_647
@@ -964,7 +968,9 @@ export async function startPlayWriterCDPRelayServer({
     }
     const targetParams = params as { targetId?: string; sessionId?: string } | undefined
     const commandTargetId = targetParams?.targetId
-    const commandSessionId = targetParams?.sessionId ?? sessionId
+    const isBrowserSession = (id: string | undefined) => Boolean(id?.startsWith(BROWSER_SESSION_PREFIX))
+    // On a browser session the command names its tab by targetId, so the ownership check below applies
+    const commandSessionId = targetParams?.sessionId ?? (isBrowserSession(sessionId) ? undefined : sessionId)
     const commandTarget = commandSessionId
       ? connectedTargets.get(commandSessionId)
       : typeof commandTargetId === 'string'
@@ -974,6 +980,13 @@ export async function startPlayWriterCDPRelayServer({
         : undefined
     if (commandTarget && !canSee(commandTarget)) {
       throw new Error(`Tab ${commandTarget.targetId} belongs to another Playwriter session`)
+    }
+    // browser.newBrowserCDPSession() talks to this virtual session: chrome.debugger has no browser target
+    if (isBrowserSession(sessionId) && !method.startsWith('Playwriter.')) {
+      throw new Error(`${method} is not supported on the browser CDP session. Only Playwriter.* methods are.`)
+    }
+    if (method === 'Target.detachFromTarget' && isBrowserSession(targetParams?.sessionId)) {
+      return {}
     }
     // CLI sessions: the relay owns focus emulation, so drop Playwright's own setting
     const focusSessionId = client?.sessionId && !sdkSessionIds.has(client.sessionId) ? client.sessionId : undefined
@@ -992,7 +1005,7 @@ export async function startPlayWriterCDPRelayServer({
         return {}
       }
       // Closing needs no focus, and a crashed tab never answers the focus command
-      if (executingSessions.has(focusSessionId) && method !== 'Target.closeTarget' && method !== 'Playwriter.releasePage') {
+      if (executingSessions.has(focusSessionId) && !['Target.closeTarget', 'Playwriter.releasePage', 'Playwriter.closeTab'].includes(method)) {
         await focusTab({ extensionId: resolvedExtensionId, tabSessionId: commandTarget.sessionId, cliSessionId: focusSessionId })
       }
     }
@@ -1187,6 +1200,46 @@ export async function startPlayWriterCDPRelayServer({
         // Old extensions do not know releaseTab and reply with an empty result
         if (result?.success !== true) {
           throw new Error('releasePage() needs a newer Playwriter extension. Update the extension.')
+        }
+        return {}
+      }
+
+      case 'Target.attachToBrowserTarget': {
+        // Unique per attach: Playwright keys child sessions by id, so a shared id would replace earlier sessions
+        return { sessionId: BROWSER_SESSION_PREFIX + crypto.randomUUID() } satisfies Protocol.Target.AttachToBrowserTargetResponse
+      }
+
+      // listAllTabs(): every open tab, read without attaching. Other sessions' private tabs are left out.
+      case 'Playwriter.listAllTabs': {
+        const result = (await sendToExtension({
+          extensionId: resolvedExtensionId,
+          method: 'listAllTabs',
+          params: {},
+        })) as ListAllTabsResult | undefined
+        if (!result?.tabs) {
+          throw new Error('listAllTabs() needs a newer Playwriter extension. Update the extension.')
+        }
+        const hiddenTargetIds = new Set(
+          Array.from(connectedTargets.values())
+            .filter((target) => !canSee(target))
+            .map((target) => target.targetId),
+        )
+        return { tabs: result.tabs.filter((tab) => !hiddenTargetIds.has(tab.targetId)) } satisfies ListAllTabsResult
+      }
+
+      // tab.close() and tab.page(). canSee above already rejected other sessions' tabs.
+      case 'Playwriter.closeTab':
+      case 'Playwriter.attachTab': {
+        if (typeof commandTargetId !== 'string') {
+          throw new Error(`${method} needs a targetId`)
+        }
+        const result = (await sendToExtension({
+          extensionId: resolvedExtensionId,
+          method: method === 'Playwriter.closeTab' ? 'closeTab' : 'attachTab',
+          params: { targetId: commandTargetId },
+        })) as TabActionResult | undefined
+        if (result?.success !== true) {
+          throw new Error('listAllTabs() needs a newer Playwriter extension. Update the extension.')
         }
         return {}
       }

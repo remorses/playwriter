@@ -5,6 +5,7 @@ import { getCDPSessionForPage } from './cdp-session.js'
 import { getCdpUrl } from './utils.js'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import {
   setupTestContext,
@@ -1028,7 +1029,8 @@ describe('Relay Core Tests', () => {
   it('serializes executions within one CLI session', async () => {
     await ensureConnectedTabForExecute()
     const sessionId = await createCliSession()
-    const signalPath = path.join(process.cwd(), 'tmp', `execution-started-${sessionId}`)
+    // The sandbox fs only allows the session cwd and the temp dir, and the relay's cwd is not this folder
+    const signalPath = path.join(os.tmpdir(), `execution-started-${sessionId}`)
     fs.mkdirSync(path.dirname(signalPath), { recursive: true })
     fs.rmSync(signalPath, { force: true })
 

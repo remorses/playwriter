@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
-import type { Page, CDPSession as PlaywrightCDPSession } from '@xmorse/playwright-core'
+import type { Browser, BrowserContext, Page, CDPSession as PlaywrightCDPSession } from '@xmorse/playwright-core'
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js'
+import type { BrowserTabInfo, ListAllTabsResult } from './protocol.js'
 
 /**
  * Type-safe CDP session interface using devtools-protocol ProtocolMapping.
@@ -113,6 +114,64 @@ export async function releasePage({ page }: { page: Page }): Promise<void> {
   } finally {
     page.off('close', onClose)
   }
+}
+
+const ATTACH_TAB_TIMEOUT_MS = 10_000
+
+/** One open Chrome tab from `listAllTabs()`. `page()` attaches it and returns a real Playwright Page. */
+export type BrowserTab = Omit<BrowserTabInfo, 'targetId'> & {
+  /** CDP target id, equal to `page.targetId()` once attached */
+  id: string
+  /** Attaches Playwriter to the tab like an extension icon click and returns its Page */
+  page(): Promise<Page>
+  /** Closes the tab */
+  close(): Promise<void>
+}
+
+// Through the relay this is a virtual session that only accepts Playwriter.* methods
+const browserSessions = new WeakMap<Browser, Promise<PlaywrightCDPSession>>()
+
+async function sendBrowserCommand<T>({ context, method, params }: { context: BrowserContext; method: string; params?: object }): Promise<T> {
+  const browser = context.browser()
+  if (!browser) {
+    throw new Error('listAllTabs() needs a context connected with connectOverCDP to the Playwriter relay')
+  }
+  let session = browserSessions.get(browser)
+  if (!session) {
+    session = browser.newBrowserCDPSession()
+    browserSessions.set(browser, session)
+    session.catch(() => browserSessions.delete(browser))
+  }
+  return (await (await session).send(method as never, params as never)) as T
+}
+
+/**
+ * Lists every open Chrome tab, also tabs Playwriter is not attached to, without attaching.
+ * `context.pages()` has only attached tabs. Tabs private to other Playwriter sessions are left out.
+ */
+export async function listAllTabs({ context }: { context: BrowserContext }): Promise<BrowserTab[]> {
+  const { tabs } = await sendBrowserCommand<ListAllTabsResult>({ context, method: 'Playwriter.listAllTabs' })
+  return tabs.map(({ targetId, ...info }) => ({
+    ...info,
+    id: targetId,
+    page: () => attachTab({ context, targetId }),
+    close: async () => {
+      await sendBrowserCommand({ context, method: 'Playwriter.closeTab', params: { targetId } })
+    },
+  }))
+}
+
+async function attachTab({ context, targetId }: { context: BrowserContext; targetId: string }): Promise<Page> {
+  const findPage = () => context.pages().find((page) => page.targetId() === targetId)
+  const existing = findPage()
+  if (existing) {
+    return existing
+  }
+  // The relay can forward Target.attachedToTarget before the command reply, so listen first
+  const created = context.waitForEvent('page', { predicate: (page) => page.targetId() === targetId, timeout: ATTACH_TAB_TIMEOUT_MS })
+  created.catch(() => {})
+  await sendBrowserCommand({ context, method: 'Playwriter.attachTab', params: { targetId } })
+  return findPage() ?? (await created)
 }
 
 /** Isolated world for playwriter's own page scripts. Pages cannot see its globals or calls. */

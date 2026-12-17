@@ -17,6 +17,8 @@ import type {
   ExtensionCommandMessage,
   ExtensionResponseMessage,
   ReleaseTabResult,
+  ListAllTabsResult,
+  TabActionResult,
 } from 'playwriter/src/protocol'
 import {
   DEFAULT_TAB_GROUP_TITLE,
@@ -975,6 +977,74 @@ async function dispatchRelayMessage(message: any, sink: RelayMessageSink): Promi
     return
   }
 
+  // listAllTabs(): every tab in every window. chrome.debugger.getTargets maps tabs to CDP target ids
+  // without attaching, so an agent sees tabs the user never shared and attaches only the one it picks.
+  if (message.method === 'listAllTabs') {
+    try {
+      const [tabs, targets, groups] = await Promise.all([
+        chrome.tabs.query({}),
+        chrome.debugger.getTargets(),
+        chrome.tabGroups.query({}),
+      ])
+      const targetIdByTabId = new Map(targets.flatMap((t) => (t.type === 'page' && t.tabId !== undefined ? [[t.tabId, t.id] as const] : [])))
+      const groupTitleById = new Map(groups.map((g) => [g.id, g.title]))
+      const { tabs: connectedTabs } = store.getState()
+      const result: ListAllTabsResult = {
+        tabs: tabs.flatMap((tab) => {
+          const targetId = tab.id === undefined ? undefined : targetIdByTabId.get(tab.id)
+          if (tab.id === undefined || !targetId) return []
+          return [
+            {
+              targetId,
+              url: tab.url || tab.pendingUrl || '',
+              title: tab.title || '',
+              active: tab.active,
+              pinned: tab.pinned,
+              windowId: tab.windowId,
+              group: groupTitleById.get(tab.groupId) || undefined,
+              attached: connectedTabs.get(tab.id)?.state === 'connected',
+            },
+          ]
+        }),
+      }
+      sink.send({ id: message.id, result })
+    } catch (error: any) {
+      sink.send({ id: message.id, error: `listAllTabs: ${error.message}` })
+    }
+    return
+  }
+
+  if (message.method === 'closeTab' || message.method === 'attachTab') {
+    const targetId = (message.params as { targetId?: string } | undefined)?.targetId
+    const target = (await chrome.debugger.getTargets()).find((t) => t.id === targetId && t.tabId !== undefined)
+    if (!target?.tabId) {
+      sink.send({ id: message.id, error: `${message.method}: no open tab with targetId ${targetId}` })
+      return
+    }
+    const tabId = target.tabId
+    if (message.method === 'closeTab') {
+      chrome.tabs.remove(tabId).then(
+        () => sink.send({ id: message.id, result: { success: true } satisfies TabActionResult }),
+        (error) => sink.send({ id: message.id, error: `closeTab: ${error.message}` }),
+      )
+      return
+    }
+    // Same as an icon click by the user: default group, no owner, so every session sees the tab
+    if (store.getState().tabs.get(tabId)?.state !== 'connected') {
+      if (isRestrictedUrl(target.url) || isOwnExtensionPage(target.url)) {
+        sink.send({ id: message.id, error: `attachTab: Playwriter cannot attach to ${target.url}` })
+        return
+      }
+      await connectTab(tabId)
+    }
+    const info = store.getState().tabs.get(tabId)
+    if (info?.state !== 'connected') {
+      sink.send({ id: message.id, error: `attachTab: ${info?.errorText || 'could not attach the tab'}` })
+      return
+    }
+    sink.send({ id: message.id, result: { success: true } satisfies TabActionResult })
+    return
+  }
   // Update a session's tab group (rename and/or recolor): rewrite the stored
   // groupTitle/groupColor on the tabs that should follow, update the physical
   // group when safe, and let syncTabGroup converge. Runs on the tabGroupQueue
