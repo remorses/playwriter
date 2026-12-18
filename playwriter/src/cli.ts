@@ -28,6 +28,7 @@ import {
 } from './relay-client.js'
 import {
   buildAuthHeaders,
+  deleteAllSessions,
   deleteSession,
   discoverBrowserOptions,
   executeInSession,
@@ -464,6 +465,41 @@ cli
     try {
       await deleteSession({ relay: { host: options.host, token: options.token }, sessionId: String(sessionId) })
       console.log(`Session ${sessionId} deleted.`)
+    } catch (error: any) {
+      console.error(`Error: ${error.message}`)
+      process.exit(1)
+    }
+  })
+
+cli
+  .command('session delete-all', 'Delete all active sessions and clear their state')
+  .option('--host <host>', 'Remote relay server host')
+  .option('--token <token>', 'Authentication token (or use PLAYWRITER_TOKEN env var)')
+  .action(async (options) => {
+    if (!options.host && !process.env.PLAYWRITER_HOST) {
+      await ensureRelayServer({ logger: console })
+    }
+
+    try {
+      const { deletedIds, failed, warnings } = await deleteAllSessions({
+        relay: { host: options.host, token: options.token },
+      })
+      for (const warning of warnings) {
+        console.error(pc.yellow(`Warning: ${warning}`))
+      }
+      if (deletedIds.length === 0 && failed.length === 0) {
+        console.log('No active sessions')
+        return
+      }
+      if (deletedIds.length > 0) {
+        console.log(`Deleted ${deletedIds.length} session${deletedIds.length === 1 ? '' : 's'}: ${deletedIds.join(', ')}`)
+      }
+      if (failed.length > 0) {
+        for (const item of failed) {
+          console.error(`Error deleting session ${item.sessionId}: ${item.error}`)
+        }
+        process.exit(1)
+      }
     } catch (error: any) {
       console.error(`Error: ${error.message}`)
       process.exit(1)
