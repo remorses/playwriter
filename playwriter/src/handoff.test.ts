@@ -6,7 +6,7 @@ import http from 'node:http'
 import { chromium, type Page, type Browser } from '@xmorse/playwright-core'
 import { clearHandoff, focusHandoff, handoff, waitForHandoff } from './handoff.js'
 
-const CSP = "default-src 'none'; style-src 'self'; require-trusted-types-for 'script'"
+const CSP = "default-src 'none'; style-src 'self'; frame-src 'self'; require-trusted-types-for 'script'"
 const CSS = `body { font: 16px system-ui; margin: 0; padding: 120px 80px; }
 input { display: block; width: 320px; height: 36px; margin-top: 6px; }
 #corner { position: fixed; top: 20px; right: 20px; }
@@ -82,7 +82,29 @@ describe('handoff', () => {
     await clearHandoff({ page })
   })
 
-  it('comes back after a navigation until cleared', async () => {
+  it('ends a pending wait only when the main document is replaced', async () => {
+    await page.goto(`${baseUrl}/sign-in`)
+    const { link } = await handoff({ page, relayUrl: RELAY, message: 'Sign in.' })
+    let finished = false
+    const wait = waitForHandoff({ page, timeout: 3000 }).then(() => {
+      finished = true
+    })
+    await page.goto(`${baseUrl}/sign-in#email`)
+    const childLoaded = page.waitForEvent('framenavigated', (frame) => frame.url() === `${baseUrl}/home`)
+    await page.evaluate(() => {
+      const frame = document.createElement('iframe')
+      frame.src = '/home'
+      document.body.append(frame)
+    })
+    await childLoaded
+    expect(finished).toBe(false)
+    await page.locator('#go').click()
+    await wait
+    expect(await page.locator(HOST).count()).toBe(0)
+    expect(await focusHandoff({ token: link.split('/').pop()! })).toBe(false)
+  })
+
+  it('comes back after a navigation when no wait is running', async () => {
     await page.goto(`${baseUrl}/sign-in`)
     await handoff({ page, relayUrl: RELAY, message: 'Sign in with your own account.' })
     await page.goto(`${baseUrl}/sign-in?again`)

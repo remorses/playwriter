@@ -2138,7 +2138,7 @@ export class PlaywrightExecutor {
           const result = await handoff({ ...options, relayUrl })
           this.enqueueHint(
             `Playwriter card shown in the tab, focus unchanged. Send the user this link in chat: opening it brings the tab to the front and scrolls to the step. ${result.link}\n` +
-              'Then wait with waitForHandoff in a background execute, shell or subagent with a long --timeout, never in a call that blocks your turn. It ends when the user presses Done.',
+              'Run waitForHandoff in a background shell with a long --timeout. Never block your turn. Verify the page after Done or a navigation that replaces the main document.',
           )
           return result
         },

@@ -408,7 +408,7 @@ await handoff({ page: state.page, message: 'Enter the 6-digit code.', target: st
 playwriter -s 1 --timeout 3600000 -e 'await waitForHandoff({ page: state.page })'
 ```
 
-The wait holds the session. Never block your turn on it. On **Done**, verify the page. On timeout, check the page and wait again on the same card if needed. If the user closes the card, ask in chat. To dismiss it without waiting, use `await clearHandoff({ page: state.page })`.
+The wait holds the session. Never block your turn on it. It returns on **Done** or when the tab loads a new document while you wait. Verify the page either way: a redirect may lead to another step. On timeout, check the page and wait again on the same card if needed. If the user closes the card, ask in chat. To dismiss it without waiting, use `await clearHandoff({ page: state.page })`.
 
 ## context variables
 

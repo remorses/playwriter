@@ -3,8 +3,7 @@
  *
  * handoff() shows a Playwriter card saying what to do: in the top-right corner, or beside a `target` element
  * with a ring around it. It never steals focus; it returns a link that brings the tab to the front when the
- * user opens it. waitForHandoff() then waits for the user to press Done, so the user's own action is what
- * resumes the agent.
+ * user opens it. waitForHandoff() resumes on Done or a new main document. Verify the step afterwards.
  *
  * The card has to work on any page, so:
  * - it lives in a shadow root, and its styles are a constructed stylesheet: a strict `style-src` CSP blocks
@@ -20,7 +19,7 @@
  */
 
 import type { Locator, Page } from '@xmorse/playwright-core'
-import { evaluateInPlaywriterWorld, getCDPSessionForPage, PLAYWRITER_WORLD_NAME } from './cdp-session.js'
+import { evaluateInPlaywriterWorld, getCDPSessionForPage, type ICDPSession, PLAYWRITER_WORLD_NAME } from './cdp-session.js'
 import { sleep } from './utils.js'
 
 export interface HandoffOptions {
@@ -51,6 +50,7 @@ type Click = 'done' | 'closed'
 
 interface ActiveHandoff {
   spec: CardSpec
+  session: ICDPSession
   /** CDP binding the card's buttons call, unique per handoff. */
   binding: string
   /** Set when the user clicks Done or close. */
@@ -168,7 +168,7 @@ fetch(location.pathname, { method: 'POST' }).then((res) => {
 }
 
 /**
- * Waits for the user to press Done, then clears the card.
+ * Waits for Done or a navigation that replaces the main document and removes the card.
  * Returns at once if the user already pressed Done. Throws if the user closes the card instead.
  */
 export async function waitForHandoff({ page, timeout = 0 }: WaitForHandoffOptions): Promise<void> {
@@ -181,8 +181,16 @@ export async function waitForHandoff({ page, timeout = 0 }: WaitForHandoffOption
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   let onClose = () => {}
+  let onNavigation: (event: { frame: { parentId?: string } }) => void = () => {}
   const outcome = await Promise.race([
     current.ended.then(() => 'ended' as const),
+    new Promise<'navigated'>((resolve) => {
+      // Unlike Playwright's framenavigated, CDP excludes same-document history changes.
+      onNavigation = ({ frame }) => {
+        if (!frame.parentId) resolve('navigated')
+      }
+      current.session.on('Page.frameNavigated', onNavigation)
+    }),
     new Promise<'tab-closed'>((resolve) => {
       onClose = () => resolve('tab-closed')
       page.once('close', onClose)
@@ -193,7 +201,17 @@ export async function waitForHandoff({ page, timeout = 0 }: WaitForHandoffOption
   ]).finally(() => {
     clearTimeout(timer)
     page.off('close', onClose)
+    current.session.off('Page.frameNavigated', onNavigation)
   })
+  if (outcome === 'navigated' && !current.clicked) {
+    // The old document is gone. Stop the rerender without modifying the new document.
+    if (handoffs.get(page) === current) {
+      handoffs.delete(page)
+      forgetFocusTokens({ page })
+      await current.dispose()
+    }
+    return
+  }
   if (outcome === 'tab-closed') {
     throw new Error('waitForHandoff: the tab was closed before the step was done.')
   }
@@ -237,8 +255,7 @@ async function clearTarget({ page }: { page: Page }): Promise<void> {
 }
 
 /**
- * Shows the card, shows it again on every new document, and listens for its buttons. A click ends the
- * handoff here, so a navigation after Done or close does not bring the card back.
+ * Re-show the card on new documents unless a pending wait consumes the navigation first.
  */
 async function startHandoff({ page, spec }: { page: Page; spec: CardSpec }): Promise<void> {
   const session = await getCDPSessionForPage({ page })
@@ -248,6 +265,7 @@ async function startHandoff({ page, spec }: { page: Page; spec: CardSpec }): Pro
   })
   const current: ActiveHandoff = {
     spec,
+    session,
     binding: `playwriterHandoff${crypto.randomUUID().replaceAll('-', '')}`,
     ended,
     dispose: async () => {},
