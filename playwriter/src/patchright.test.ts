@@ -371,9 +371,9 @@ describe('Patchright and verification pages', () => {
       await page.click('#go');
       return {
         state: Object.keys(state),
-        // Main world by default, like Playwright. true as fourth argument picks the isolated world
+        // Main world by default, like Playwright. { isolatedContext: true } picks the isolated world
         main: await page.evaluate(() => typeof window.moves),
-        isolated: await page.evaluate(() => typeof window.moves, undefined, undefined, true),
+        isolated: await page.evaluate(() => typeof window.moves, undefined, { isolatedContext: true }),
         humanized: await page.evaluate(() => moves.length > 10),
       };
     `)).toMatchInlineSnapshot(`"[return value] { state: [], main: 'object', isolated: 'undefined', humanized: true }"`)

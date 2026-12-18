@@ -64,15 +64,14 @@ export async function evaluateIsolated<R>({
   arg?: EvaluateArg
 }): Promise<R> {
   const page = 'mainFrame' in target ? target : target.page()
-  // Patchright's evaluate takes isolatedContext as fourth argument, Playwright's types do not have it
+  // Patchright's evaluate options take isolatedContext, Playwright's types do not have it
   const evaluate = target.evaluate.bind(target) as (
     fn: EvaluateFunction<R>,
     arg?: EvaluateArg,
-    options?: undefined,
-    isolatedContext?: boolean,
+    options?: { isolatedContext?: boolean },
   ) => Promise<R>
   if (patchrightChromium && page.context().browser()?.browserType() === patchrightChromium) {
-    return await evaluate(fn, arg, undefined, true)
+    return await evaluate(fn, arg, { isolatedContext: true })
   }
   return await evaluate(fn, arg)
 }
