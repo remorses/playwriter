@@ -108,7 +108,7 @@ export async function setupTestContext({
   const sessionCounterFile = path.join(userDataDir, 'playwriter-session-counter.json')
   const localLogPath = path.join(process.cwd(), 'relay-server.log')
   const logger = createFileLogger({ logFilePath: localLogPath })
-  const cdpLogger = createCdpLogger({ logFilePath: path.join(userDataDir, 'cdp.jsonl') })
+  const cdpLogger = createCdpLogger({ logFilePath: path.join(userDataDir, 'cdp.jsonl'), enabled: true })
   const relayServer = await startPlayWriterCDPRelayServer({ cdpLogger, ...relayOptions, port, logger, sessionCounterFile })
 
   const extensionPath = path.resolve('../extension', distDir)

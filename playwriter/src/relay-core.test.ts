@@ -298,6 +298,9 @@ describe('Relay Core Tests', () => {
         "hasPageSetDownloadBehavior": true,
       }
     `)
+
+    const noisyMethods = new Set(['Network.requestWillBeSent', 'Network.responseReceived', 'Network.loadingFinished'])
+    expect(newEntries.some((entry) => noisyMethods.has(entry.message?.method ?? ''))).toBe(false)
   }, 120000)
 
   it('should ignore duplicate dialog dismissals from multiple CDP clients', async () => {
