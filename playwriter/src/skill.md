@@ -46,7 +46,7 @@ playwriter session reset <sessionId>
 
 ### Tab groups
 
-**Always** set a custom group name for every session instead of the defaults (`playwriter` locally, `remote` for remote control). Use the shortest clear **single-word** name with no spaces, describing the task or site: `docs`, `shop`, `test`, `scrape`, `github`. When verifying a local dev server, use the short project name, like `--tab-group kimaki`.
+**Always** set a custom group name for every session instead of the defaults (`playwriter` locally, `remote` for remote control). Use the shortest clear **single-word** name with no spaces, describing the task or site: `docs`, `shop`, `test`, `scrape`, `github`. When verifying a local dev server, use the short project name, like `--tab-group shop`.
 
 ```bash
 playwriter session new --tab-group docs
@@ -402,14 +402,13 @@ const { link } = await handoff({ page: state.page, message: 'Sign in to Discord 
 await handoff({ page: state.page, message: 'Enter the 6-digit code.', target: state.page.locator('#otp') }) // rings the field
 ```
 
-Then wait in a separate execute with a long `--timeout`. It returns when the user presses Done on the card; then check the page yourself. It holds the session; on timeout the card stays, so wait again. It throws if the user closes the card: then ask in chat.
+**Use a background shell instead of sleeping or polling.** Run this command in the background with the same Playwriter session ID (replace `1`). Send the link in chat and ask the user to press **Done**. Resume when the command finishes.
 
-**Never wait in a blocking call.** Run `waitForHandoff` only in a background shell, background execute or subagent. First send the link to the user and end your turn (in Kimaki: start the background wait, run `kimaki sleep`, then write the message). Text written mid-turn may never reach the user, so they never know they must act.
-
-```js
-await waitForHandoff({ page: state.page }) // returns on Done
-await clearHandoff({ page: state.page }) // remove the card without waiting
+```bash
+playwriter -s 1 --timeout 3600000 -e 'await waitForHandoff({ page: state.page })'
 ```
+
+The wait holds the session. Never block your turn on it. On **Done**, verify the page. On timeout, check the page and wait again on the same card if needed. If the user closes the card, ask in chat. To dismiss it without waiting, use `await clearHandoff({ page: state.page })`.
 
 ## context variables
 
