@@ -50,12 +50,15 @@ import {
 } from './session-reattach'
 import {
   REMOTE_TUNNEL_BASE_DOMAIN,
+  REMOTE_TUNNEL_BASE_DOMAIN_STORAGE_KEY,
   buildRemoteHelloMessage,
   buildRemoteControlPrompt,
+  buildRemoteControlTarget,
   generateTunnelId,
   getRemoteCdpCommandRejection,
   getRemoteExtensionMethodRejection,
   namespaceRemoteTabGroupKey,
+  parseRemoteTunnelBaseDomain,
 } from 'playwriter/src/remote-control'
 // Bippy: React fiber introspection library, used for "Copy React Source Path" context menu.
 // Built by playwriter/scripts/build-client-bundles.ts, exposes globalThis.__bippy
@@ -321,6 +324,7 @@ let autoAttachParams: Protocol.Target.SetAutoAttachRequest | null = null
 type RemoteTunnelRuntime = {
   tunnel: RemoteTunnel
   tunnelId: string
+  baseDomain: string
   anchorTabId: number
   /** Tabs attached because of the remote. Detached (left open) on stop. */
   remoteTabIds: Set<number>
@@ -2464,13 +2468,27 @@ async function disconnectEverything(): Promise<void> {
 
 const REMOTE_TUNNEL_STORAGE_KEY = 'playwriterRemoteTunnel'
 
-type PersistedRemoteTunnel = { anchorTabId: number; tunnelId: string; remoteTabIds: number[] }
+type PersistedRemoteTunnel = { anchorTabId: number; tunnelId: string; baseDomain?: string; remoteTabIds: number[] }
+
+async function getConfiguredRemoteTunnelBaseDomain(): Promise<string> {
+  try {
+    const stored = await chrome.storage.local.get(REMOTE_TUNNEL_BASE_DOMAIN_STORAGE_KEY)
+    const raw = stored[REMOTE_TUNNEL_BASE_DOMAIN_STORAGE_KEY]
+    if (typeof raw === 'string' && raw.trim()) {
+      return parseRemoteTunnelBaseDomain(raw)
+    }
+  } catch (error) {
+    logger.debug('Invalid stored remote tunnel base domain, falling back to default:', error)
+  }
+  return REMOTE_TUNNEL_BASE_DOMAIN
+}
 
 function persistRemoteTunnel(): void {
   const entry: PersistedRemoteTunnel | null = remoteTunnel
     ? {
         anchorTabId: remoteTunnel.anchorTabId,
         tunnelId: remoteTunnel.tunnelId,
+        baseDomain: remoteTunnel.baseDomain,
         remoteTabIds: Array.from(remoteTunnel.remoteTabIds),
       }
     : null
@@ -2632,17 +2650,25 @@ async function sendRemoteHelloAndTargets(conn: { send(message: any): void }): Pr
 
 async function startRemoteControl(
   anchorTabId: number,
-  options: { tunnelId?: string; remoteTabIds?: number[] } = {},
-): Promise<{ url: string; started: boolean; id: string }> {
+  options: { tunnelId?: string; remoteTabIds?: number[]; baseDomain?: string } = {},
+): Promise<{ url: string; started: boolean; id: string; baseDomain: string }> {
   if (remoteTunnel) {
     setRemoteStateInAllTabs(true)
-    return { url: remoteTunnel.tunnel.url, started: false, id: remoteTunnel.tunnelId }
+    return {
+      url: remoteTunnel.tunnel.url,
+      started: false,
+      id: remoteTunnel.tunnelId,
+      baseDomain: remoteTunnel.baseDomain,
+    }
   }
 
   const tunnelId = options.tunnelId || generateTunnelId()
+  const baseDomain = options.baseDomain
+    ? parseRemoteTunnelBaseDomain(options.baseDomain)
+    : await getConfiguredRemoteTunnelBaseDomain()
   const tunnel = new RemoteTunnel({
     tunnelId,
-    baseDomain: REMOTE_TUNNEL_BASE_DOMAIN,
+    baseDomain,
     logger,
     onStatusChange: (status, detail) => {
       if (remoteTunnel?.tunnel === tunnel) {
@@ -2681,7 +2707,14 @@ async function startRemoteControl(
     },
   })
 
-  const runtime: RemoteTunnelRuntime = { tunnel, tunnelId, anchorTabId, remoteTabIds: new Set(), status: 'connecting' }
+  const runtime: RemoteTunnelRuntime = {
+    tunnel,
+    tunnelId,
+    baseDomain,
+    anchorTabId,
+    remoteTabIds: new Set(),
+    status: 'connecting',
+  }
   // Set before attaching so the maintain loop and relay-close handling keep
   // these tabs 'connected' without a local relay: the tunnel is the consumer.
   remoteTunnel = runtime
@@ -2734,7 +2767,7 @@ async function startRemoteControl(
   updateSharingMenus()
   setRemoteStateInAllTabs(true)
   logger.log('Remote control started, anchor tab', anchorTabId)
-  return { url: tunnel.url, started: true, id: tunnelId }
+  return { url: tunnel.url, started: true, id: tunnelId, baseDomain }
 }
 
 // Closes the tunnel (and every tunneled relay connection) immediately. Tabs the
@@ -2791,6 +2824,7 @@ async function restoreRemoteTunnelAfterRestart(): Promise<void> {
     )
     await startRemoteControl(entry.anchorTabId, {
       tunnelId: entry.tunnelId,
+      baseDomain: entry.baseDomain,
       remoteTabIds: existing.filter(isTruthy),
     })
   } catch (error) {
@@ -2806,13 +2840,20 @@ async function startRemoteControlForActiveTab(): Promise<{ url: string }> {
   return await startRemoteControl(tab.id)
 }
 
-function getRemoteControlState(): { anchorTabId: number; url: string; status: string; remoteTabIds: number[] } | null {
+function getRemoteControlState(): {
+  anchorTabId: number
+  url: string
+  baseDomain: string
+  status: string
+  remoteTabIds: number[]
+} | null {
   if (remoteTunnel === null) {
     return null
   }
   return {
     anchorTabId: remoteTunnel.anchorTabId,
     url: remoteTunnel.tunnel.url,
+    baseDomain: remoteTunnel.baseDomain,
     status: remoteTunnel.status,
     remoteTabIds: Array.from(remoteTunnel.remoteTabIds),
   }
@@ -3478,7 +3519,10 @@ async function copyRemoteText(options: { tabId: number; kind: 'prompt' | 'id' })
     await toastTab(options.tabId, 'Remote control is not active')
     return
   }
-  const text = options.kind === 'prompt' ? buildRemoteControlPrompt({ id: runtime.tunnelId }) : runtime.tunnelId
+  const text =
+    options.kind === 'prompt'
+      ? buildRemoteControlPrompt({ id: runtime.tunnelId, baseDomain: runtime.baseDomain })
+      : buildRemoteControlTarget({ tunnelId: runtime.tunnelId, baseDomain: runtime.baseDomain })
   try {
     await copyTextInOffscreenDocument(text)
     await toastTab(options.tabId, options.kind === 'prompt' ? 'Copied prompt' : 'Copied id')
@@ -4083,9 +4127,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false
     }
     void (async () => {
-      const { started, id } = await startRemoteControl(tabId)
+      const { started, id, baseDomain } = await startRemoteControl(tabId)
       try {
-        await copyTextInOffscreenDocument(buildRemoteControlPrompt({ id }))
+        await copyTextInOffscreenDocument(buildRemoteControlPrompt({ id, baseDomain }))
       } catch (error) {
         if (started) {
           stopRemoteControl()

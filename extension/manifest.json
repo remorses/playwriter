@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Playwriter",
-  "version": "0.0.181",
+  "version": "0.0.182",
   "description": "Automate your Browser using Cursor, Claude, VS Code. More capable and context efficient than Playwright MCP.",
   "permissions": [
     "debugger",
@@ -27,6 +27,10 @@
       "run_at": "document_start"
     }
   ],
+  "options_ui": {
+    "page": "src/options.html",
+    "open_in_tab": false
+  },
   "action": {
     "default_title": "Click to attach debugger",
     "default_icon": {
