@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { getSite, getSiteDecision, type SiteApprovals } from './site-approval.js'
+import { getCommandKind, getSite, getSiteDecision, type SiteApprovals } from './site-approval.js'
 
 describe('site approval', () => {
   test('names the site of a URL', () => {
@@ -34,5 +34,10 @@ describe('site approval', () => {
     const approvals: SiteApprovals = { sites: { 'example.com': 'deny' }, tabs: { 1: ['example.com'] } }
     expect(getSiteDecision({ approvals, site: 'example.com', tabId: 1 })).toBe('allow')
     expect(getSiteDecision({ approvals, site: 'example.com', tabId: 2 })).toBe('deny')
+  })
+
+  test('only setup commands can skip the question, unknown methods are agent actions', () => {
+    const methods = ['Page.enable', 'Page.createIsolatedWorld', 'Runtime.runIfWaitingForDebugger', 'Runtime.evaluate', 'Page.navigate', 'Some.newMethod']
+    expect(methods.map(getCommandKind)).toEqual(['setup', 'setup', 'free', 'action', 'action', 'action'])
   })
 })

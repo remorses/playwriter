@@ -14,6 +14,9 @@ export interface SiteApprovals {
   tabs: Record<number, string[]>
 }
 
+/** What the question window asks. `open` names a URL to load, `use` is a tab that already shows the site. */
+export type SiteQuestion = { action: 'open' | 'use'; site: string; tabId?: number } | { action: 'listTabs' }
+
 export const LOCAL_FILES = 'local files'
 
 /** Returns the name to approve for a URL, or null when the URL has no site, for example about:blank. */
@@ -40,4 +43,36 @@ export function getSiteDecision(options: { approvals: SiteApprovals; site: strin
     .filter((name) => covers(name, site))
     .sort((a, b) => b.length - a.length)[0]
   return match === undefined ? null : approvals.sites[match]
+}
+
+// Measured: Playwright sends these to every page when a session connects or a popup opens, and to
+// iframes and new documents after a navigation. Agent actions, and methods not listed, ask the user.
+const SETUP_COMMANDS = new Set([
+  'Emulation.setDeviceMetricsOverride',
+  'Emulation.setEmulatedMedia',
+  'Emulation.setFocusEmulationEnabled',
+  'Emulation.setUserAgentOverride',
+  'Inspector.enable',
+  'Log.enable',
+  'Network.enable',
+  'Network.setExtraHTTPHeaders',
+  'Page.addScriptToEvaluateOnNewDocument',
+  'Page.createIsolatedWorld',
+  'Page.enable',
+  'Page.getFrameTree',
+  'Page.setDownloadBehavior',
+  'Page.setInterceptFileChooserDialog',
+  'Page.setLifecycleEventsEnabled',
+  'Runtime.addBinding',
+  'Runtime.enable',
+  'Target.setAutoAttach',
+])
+
+/**
+ * `free`: the command only resumes or detaches a target that the debugger holds, so it runs on every site.
+ * Without it, an iframe that Playwright paused at start stays frozen for the user too.
+ */
+export function getCommandKind(method: string): 'free' | 'setup' | 'action' {
+  if (method === 'Runtime.runIfWaitingForDebugger' || method === 'Target.detachFromTarget') return 'free'
+  return SETUP_COMMANDS.has(method) ? 'setup' : 'action'
 }

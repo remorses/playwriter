@@ -338,12 +338,13 @@ const REMOTE_BLOCKED_CDP_COMMANDS = new Map<string, string>([
 
 /**
  * Returns a helpful error string when a CDP command must be rejected on a
- * remote control connection, or null when the command is allowed.
+ * remote control connection, or null when the command is allowed. The
+ * "Ask before agents use a new site" mode of the extension rejects the same commands.
  */
-export function getRemoteCdpCommandRejection(method: string): string | null {
+export function getRemoteCdpCommandRejection(method: string, when = 'over Remote control'): string | null {
   const blockedReason = REMOTE_BLOCKED_CDP_COMMANDS.get(method)
   if (blockedReason) {
-    return `${method} is not allowed over Remote control: it ${blockedReason}.`
+    return `${method} is not allowed ${when}: it ${blockedReason}.`
   }
   return null
 }

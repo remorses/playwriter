@@ -29,8 +29,7 @@ describe('site approval', () => {
     for (const page of testCtx!.browserContext.pages()) {
       if (page.url().startsWith('http')) await page.close()
     }
-    const worker = await getExtensionServiceWorker(testCtx!.browserContext)
-    await worker.evaluate(() => (globalThis as any).forgetSiteApprovals())
+    await runInWorker('playwriter-forget-site-answers')
   }
   const newSession = async () => {
     const response = await fetch(`${SERVER_URL}/cli/session/new`, { method: 'POST', headers: JSON_HEADERS, body: '{}' })
@@ -45,14 +44,15 @@ describe('site approval', () => {
     return (await response.json()) as { text: string; isError: boolean }
   }
   const approvalPages = () => testCtx!.browserContext.pages().filter((page) => page.url().includes('approval.html'))
-  /** Waits for the approval window, clicks one button and returns the question. */
-  const answer = async (button: 'tab' | 'chrome' | 'deny') => {
+  /** Waits for the approval window, answers it and returns the question. `Escape` closes it without an answer. */
+  const answer = async (button: 'tab' | 'chrome' | 'deny' | 'Escape') => {
     await expect.poll(() => approvalPages().length, { timeout: 10000 }).toBe(1)
     const page = approvalPages()[0]
-    await page.locator(`#${button}:enabled`).waitFor()
-    const question = await page.locator('h1').textContent()
+    await page.bringToFront()
+    await page.locator('#deny:enabled').waitFor()
+    const question = await page.title()
     if (process.env.APPROVAL_SCREENSHOT) await page.screenshot({ path: process.env.APPROVAL_SCREENSHOT })
-    await Promise.all([page.waitForEvent('close'), page.locator(`#${button}`).click()])
+    await Promise.all([page.waitForEvent('close'), button === 'Escape' ? page.keyboard.down('Escape') : page.locator(`#${button}`).click()])
     return question
   }
 
@@ -89,6 +89,21 @@ describe('site approval', () => {
     })
   }, 60000)
 
+  it('releases a tab that moved to a new site without an agent action, and does not ask', async () => {
+    await forgetAnswers()
+    // The user shares a tab, then opens another site in it
+    const page = await testCtx!.browserContext.newPage()
+    const worker = await getExtensionServiceWorker(testCtx!.browserContext)
+    await worker.evaluate(() => (globalThis as any).toggleExtensionForActiveTab())
+    await page.goto(`http://127.0.0.1:${sitePort}/moved`)
+    const result = await execute({ sessionId: await newSession(), code: js`return context.pages().map((page) => page.url()).filter((url) => url.includes('moved'))` })
+    const state = await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: '*://127.0.0.1/moved' })
+      return globalThis.getExtensionState().tabs.get(tab.id!)?.state ?? 'released'
+    })
+    expect({ result: result.text, windows: approvalPages().length, state }).toEqual({ result: '[return value] []', windows: 0, state: 'released' })
+  }, 60000)
+
   it('blocks a denied site and does not ask again', async () => {
     await forgetAnswers()
     const sessionId = await newSession()
@@ -116,6 +131,40 @@ describe('site approval', () => {
     const question = await answer('chrome')
     const result = await running
     expect({ question, result: result.text }).toEqual({ question: 'Allow agents to use 127.0.0.1?', result: '[return value] 127.0.0.1' })
+  }, 60000)
+
+  it('closing the window blocks the action, saves no answer, and an icon click shows the question', async () => {
+    await forgetAnswers()
+    const sessionId = await newSession()
+    const code = js`state.page ??= await context.newPage(); return await state.page.goto('http://localhost:${sitePort}/closed').then(() => 'loaded', (error) => error.message)`
+    const running = execute({ sessionId, code })
+    await expect.poll(() => approvalPages().length, { timeout: 10000 }).toBe(1)
+    const worker = await getExtensionServiceWorker(testCtx!.browserContext)
+    const iconClick = await worker.evaluate(() => (globalThis as any).toggleExtensionForActiveTab())
+    await answer('Escape')
+    const closed = await running
+    const retry = execute({ sessionId, code })
+    const question = await answer('tab')
+    expect({ iconClick: iconClick.isConnected, closed: closed.text, question, retry: (await retry).text }).toEqual({
+      iconClick: false,
+      closed: expect.stringContaining('did not allow agents to use localhost'),
+      question: 'Allow agents to use localhost?',
+      retry: '[return value] loaded',
+    })
+  }, 60000)
+
+  it('rejects whole-profile commands and Ghost Browser APIs with the reason', async () => {
+    const sessionId = await newSession()
+    const result = await execute({
+      sessionId,
+      code: js`
+        const cookies = await context.cookies().catch((error) => error.message)
+        const ghost = await chrome.ghostPublicAPI.openTab('http://localhost/').catch((error) => error.message)
+        return [cookies, ghost]
+      `,
+    })
+    expect(result.text).toContain('Network.getAllCookies is not allowed while "Ask before agents use a new site" is on')
+    expect(result.text).toContain('Ghost Browser APIs are not available while "Ask before agents use a new site" is on')
   }, 60000)
 
   it('asks before an agent lists all tabs, and lets it retry after a late answer', async () => {

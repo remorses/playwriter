@@ -38,10 +38,11 @@ import { handleGhostBrowserCommand, type GhostBrowserCommandParams } from 'playw
 import { RemoteTunnel } from './remote-tunnel'
 import {
   approveSiteInTab,
-  forgetSiteApprovals,
+  checkTabCommand,
+  focusQuestion,
+  forgetSiteAnswers,
   forgetTabApprovals,
   isAskingBeforeNewSite,
-  isTabSiteAllowed,
   requireSite,
   requireTabList,
   setAskBeforeNewSite,
@@ -710,8 +711,6 @@ globalThis.stopRemoteControl = stopRemoteControl
 globalThis.getRemoteControlState = getRemoteControlState
 // @ts-ignore
 globalThis.runMenuItemForActiveTab = runMenuItemForActiveTab
-// @ts-ignore
-globalThis.forgetSiteApprovals = forgetSiteApprovals
 
 declare global {
   var toggleExtensionForActiveTab: () => Promise<{ isConnected: boolean; state: ExtensionState }>
@@ -1036,7 +1035,7 @@ async function dispatchRelayMessage(message: any, sink: RelayMessageSink): Promi
     }
     const tabId = target.tabId
     try {
-      await requireSite({ url: target.url, tabId })
+      await requireSite({ url: target.url, tabId, action: 'use' })
     } catch (error: any) {
       sink.send({ id: message.id, error: `${message.method}: ${error.message}` })
       return
@@ -1190,6 +1189,11 @@ async function dispatchRelayMessage(message: any, sink: RelayMessageSink): Promi
   // This allows calling chrome.ghostPublicAPI, chrome.ghostProxies, chrome.projects
   // from the playwriter executor sandbox when running in Ghost Browser
   if (message.method === 'ghost-browser') {
+    // These APIs open tabs and read profile data without a site check
+    if (await isAskingBeforeNewSite()) {
+      sink.send({ id: message.id, error: 'Ghost Browser APIs are not available while "Ask before agents use a new site" is on.' })
+      return
+    }
     const params = message.params as GhostBrowserCommandParams
     const result = await handleGhostBrowserCommand(params, chrome)
     if (!result.success) {
@@ -1523,8 +1527,13 @@ async function handleCommand(
   if (msg.method !== 'forwardCDPCommand') return
 
   // Reject whole-profile commands before routing: from tunneled relays, and when each site needs an approval.
-  if (remoteRuntime || (await isAskingBeforeNewSite())) {
+  if (remoteRuntime) {
     const rejection = getRemoteCdpCommandRejection(msg.params.method)
+    if (rejection) {
+      throw new Error(rejection)
+    }
+  } else if (await isAskingBeforeNewSite()) {
+    const rejection = getRemoteCdpCommandRejection(msg.params.method, 'while "Ask before agents use a new site" is on')
     if (rejection) {
       throw new Error(rejection)
     }
@@ -1548,10 +1557,9 @@ async function handleCommand(
     await tabReattaches.get(targetTabId)
   }
 
-  // Hold commands while the user decides about the site that the tab shows.
-  if (targetTabId && !(await isTabSiteAllowed(targetTabId))) {
-    await disconnectTab(targetTabId)
-    throw new Error('The user did not allow agents to use the site in this tab.')
+  // Check the site that the tab shows now, see checkTabCommand
+  if (targetTabId) {
+    await checkTabCommand({ tabId: targetTabId, method: msg.params.method, release: disconnectTab })
   }
   if (msg.params.method === 'Page.navigate') {
     await requireSite({ url: msg.params.params?.url, tabId: targetTabId })
@@ -1580,6 +1588,8 @@ async function handleCommand(
     await Promise.all(
       connectedTabIds.map(async (tabId) => {
         try {
+          // A new session connects: release tabs on sites that nobody allowed, before the relay shows them
+          await checkTabCommand({ tabId, method: 'Target.setAutoAttach', release: disconnectTab })
           await sendCommandWithTimeout({ tabId }, 'Target.setAutoAttach', params, 10000)
         } catch (error) {
           logger.debug('Failed to set auto-attach for tab:', tabId, error)
@@ -3133,6 +3143,11 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
     return
   }
 
+  // While a site question waits, the click brings it to the front
+  if (await focusQuestion()) {
+    return
+  }
+
   if (tab.windowId !== undefined) {
     store.setState({ currentTabId: tab.id, preferredWindowId: tab.windowId })
   }
@@ -3213,7 +3228,8 @@ void connectionManager.maintainLoop()
 //   ├─ Copy remote agent prompt …  │ only while sharing ──> same items
 //   ├─ Copy remote id …            │
 //   ├─ Stop sharing …              ┘
-//   └─ Ask before agents use a new site (checkbox) ─> same item
+//   ├─ Ask before agents use a new site (checkbox) ─> same item
+//   └─ Forget site answers …       only while asking ──> same item
 //
 // Sounds play in the offscreen document (service workers have no Web Audio):
 // `success` after every clipboard copy.
@@ -3232,6 +3248,7 @@ const MENU = {
   copyRemoteId: 'playwriter-copy-remote-id',
   stopSharing: 'playwriter-stop-sharing',
   askBeforeNewSite: 'playwriter-ask-before-new-site',
+  forgetSiteAnswers: 'playwriter-forget-site-answers',
 } as const
 
 const PAGE_MENU_CONTEXTS: chrome.contextMenus.CreateProperties['contexts'] = [
@@ -3293,6 +3310,12 @@ const menusReady: Promise<void> = chrome.contextMenus.removeAll().then(() => {
     title: 'Ask before agents use a new site',
     contexts: SHARED_MENU_CONTEXTS,
   })
+  chrome.contextMenus.create({
+    id: MENU.forgetSiteAnswers,
+    title: 'Forget site answers: ask again for every site',
+    contexts: SHARED_MENU_CONTEXTS,
+    visible: false,
+  })
 })
 
 function updateMenus(updates: Array<[string, Omit<chrome.contextMenus.CreateProperties, 'id'>]>): void {
@@ -3325,14 +3348,18 @@ function updateSharingMenus(): void {
   ])
 }
 updateSharingMenus()
-void isAskingBeforeNewSite().then((checked) => {
-  updateMenus([[MENU.askBeforeNewSite, { checked }]])
-})
+function updateSiteAnswerMenus(checked: boolean): void {
+  updateMenus([
+    [MENU.askBeforeNewSite, { checked }],
+    [MENU.forgetSiteAnswers, { visible: checked }],
+  ])
+}
+void isAskingBeforeNewSite().then(updateSiteAnswerMenus)
 
 async function toggleAskBeforeNewSite(tabId: number): Promise<void> {
   const checked = !(await isAskingBeforeNewSite())
   await setAskBeforeNewSite(checked)
-  updateMenus([[MENU.askBeforeNewSite, { checked }]])
+  updateSiteAnswerMenus(checked)
   await toastTab(tabId, checked ? 'Asking before new sites' : 'Not asking')
 }
 
@@ -3930,6 +3957,9 @@ async function runMenuAction(info: chrome.contextMenus.OnClickData, tab: chrome.
         return await copyRemoteText({ tabId, kind: 'prompt' })
       case MENU.askBeforeNewSite:
         return await toggleAskBeforeNewSite(tabId)
+      case MENU.forgetSiteAnswers:
+        await forgetSiteAnswers()
+        return await toastTab(tabId, 'Forgot site answers')
       case MENU.copyRemoteId:
         return await copyRemoteText({ tabId, kind: 'id' })
       case MENU.stopSharing:
