@@ -21,7 +21,7 @@ export type ApprovalAnswer = 'tab' | 'chrome' | 'deny' | 'dismiss' | 'moved'
 
 let enabled = false
 let approvals: SiteApprovals = { sites: {}, tabs: {} }
-let listTabsAllowed: 'once' | 'chrome' | null = null
+let listTabsOnce = false
 /** Sites allowed once for a tab that does not exist yet (Target.createTarget with a URL). */
 const newTabSites = new Set<string>()
 const lastActions = new Map<number, number>()
@@ -71,9 +71,13 @@ export async function forgetTabApprovals(tabId: number): Promise<void> {
 export async function forgetSiteAnswers(): Promise<void> {
   await loaded
   approvals = { sites: {}, tabs: {} }
-  listTabsAllowed = null
+  listTabsOnce = false
   newTabSites.clear()
   await saveApprovals()
+}
+
+async function getTabSite(tabId: number): Promise<string | null> {
+  return getSite((await chrome.tabs.get(tabId).catch(() => undefined))?.url)
 }
 
 // ---- Question window ----
@@ -120,6 +124,8 @@ function ask(question: SiteQuestion): Promise<ApprovalAnswer> {
         const decision = getSiteDecision({ approvals, ...question })
         if (decision) return decision === 'allow' ? 'chrome' : 'deny'
       }
+      // The tab can close or leave the site while another window is open
+      if (question.action === 'use' && question.tabId !== undefined && (await getTabSite(question.tabId)) !== question.site) return 'moved'
       const result = await showQuestionWindow(question)
       await saveAnswer(question, result)
       return result
@@ -134,8 +140,10 @@ function ask(question: SiteQuestion): Promise<ApprovalAnswer> {
 
 async function saveAnswer(question: SiteQuestion, answer: ApprovalAnswer): Promise<void> {
   if (question.action === 'listTabs') {
-    listTabsAllowed = answer === 'chrome' ? 'chrome' : answer === 'tab' ? 'once' : null
-    return
+    listTabsOnce = answer === 'tab'
+    if (answer === 'chrome') approvals.listTabs = 'allow'
+    if (answer === 'deny') approvals.listTabs = 'deny'
+    return saveApprovals()
   }
   const { site, tabId } = question
   if (answer === 'chrome') approvals.sites[site] = 'allow'
@@ -215,12 +223,12 @@ function requireAllowed(answer: ApprovalAnswer, target: string): void {
 
 /**
  * Checks an action that names its URL, before Chrome loads the URL. `use` is a tab that shows the
- * URL already (attachTab, closeTab), `open` loads it.
+ * URL already (attachTab, closeTab), `open` loads it, `data` uses it without a tab.
  */
 export async function requireSite(options: {
   url: string | undefined
   tabId?: number
-  action?: 'open' | 'use'
+  action?: 'open' | 'use' | 'data'
 }): Promise<void> {
   const { url, tabId, action = 'open' } = options
   const site = getSite(url)
@@ -236,8 +244,9 @@ export async function requireSite(options: {
 export async function requireTabList(): Promise<void> {
   if (!(await isAskingBeforeNewSite())) return
   const target = 'the list of open tabs'
-  if (!listTabsAllowed) requireAllowed(await askForAction({ action: 'listTabs' }, target), target)
-  if (listTabsAllowed === 'once') listTabsAllowed = null
+  if (approvals.listTabs === 'deny') throw new Error(deniedMessage(target))
+  if (!approvals.listTabs && !listTabsOnce) requireAllowed(await askForAction({ action: 'listTabs' }, target), target)
+  listTabsOnce = false
 }
 
 /**
@@ -252,7 +261,7 @@ export async function releaseTabForNewSession(options: {
 }): Promise<boolean> {
   const { tabId, release, reconnect } = options
   if (!(await isAskingBeforeNewSite())) return false
-  const site = getSite((await chrome.tabs.get(tabId).catch(() => undefined))?.url)
+  const site = await getTabSite(tabId)
   if (!site || getSiteDecision({ approvals, site, tabId }) === 'allow') return false
   const question: SiteQuestion = { action: 'use', site, tabId }
   void pendingAnswers.get(JSON.stringify(question))?.then((answer) => {

@@ -12,10 +12,11 @@ export interface SiteApprovals {
   sites: Record<string, SiteDecision>
   /** Sites approved in one tab, by tab id. */
   tabs: Record<number, string[]>
+  listTabs?: SiteDecision
 }
 
-/** What the question window asks. `open` names a URL to load, `use` is a tab that already shows the site. */
-export type SiteQuestion = { action: 'open' | 'use'; site: string; tabId?: number } | { action: 'listTabs' }
+/** `open` loads the site, `use` is a tab that already shows it, `data` is a cookie or file of the site without a tab. */
+export type SiteQuestion = { action: 'open' | 'use' | 'data'; site: string; tabId?: number } | { action: 'listTabs' }
 
 export const LOCAL_FILES = 'local files'
 
@@ -65,14 +66,24 @@ const SETUP_COMMANDS = new Set([
   'Page.setLifecycleEventsEnabled',
   'Runtime.addBinding',
   'Runtime.enable',
+  'Runtime.getIsolateId',
   'Target.setAutoAttach',
 ])
 
+const FREE_COMMANDS = new Set(['IO.close', 'Page.stopScreenRecording', 'Runtime.runIfWaitingForDebugger', 'Target.closeTarget', 'Target.detachFromTarget'])
+
 /**
- * `free`: the command only resumes or detaches a target that the debugger holds, so it runs on every site.
- * Without it, an iframe that Playwright paused at start stays frozen for the user too.
+ * `free`: the command only resumes, detaches or closes something that the agent holds, so it runs on every
+ * site. Without it, an iframe that Playwright paused at start stays frozen for the user too.
  */
 export function getCommandKind(method: string): 'free' | 'setup' | 'action' {
-  if (method === 'Runtime.runIfWaitingForDebugger' || method === 'Target.detachFromTarget') return 'free'
+  if (FREE_COMMANDS.has(method)) return 'free'
   return SETUP_COMMANDS.has(method) ? 'setup' : 'action'
+}
+
+/** URLs that a command reaches without a tab that shows them. A cookie domain also gives a URL. */
+export function getNamedUrls(method: string, params: any): string[] {
+  if (!/^Network\.(getCookies|setCookies?|deleteCookies|loadNetworkResource)$/.test(method)) return []
+  const named = [params, ...(params?.cookies ?? [])].flatMap((item) => [item?.url, item?.domain && `http://${item.domain.replace(/^\./, '')}`])
+  return [...(params?.urls ?? []), ...named].filter(Boolean)
 }

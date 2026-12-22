@@ -8,6 +8,7 @@ const buttons = [...document.querySelectorAll('button')]
 const DESCRIPTIONS = {
   open: 'An agent wants to open this site. Agents can then read and change it with your account.',
   use: 'An agent wants to use a tab that shows this site. Agents can then read and change it with your account.',
+  data: 'An agent wants to use cookies or files of this site without a tab. Agents can then use it with your account.',
   listTabs: 'An agent wants the title and address of every open tab.',
 }
 

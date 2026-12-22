@@ -11,7 +11,6 @@
         --text: light-dark(#1f1f1f, #e3e3e3);
         --muted: light-dark(#474747, #c4c7c5);
         --button: light-dark(#d3e3fd, #004a77);
-        --button-hover: light-dark(#c2d7f8, #0b5a8a);
         --button-text: light-dark(#041e49, #c2e7ff);
         --focus: light-dark(#0b57d0, #a8c7fa);
       }
@@ -30,11 +29,11 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        color: var(--muted);
       }
-      img {
-        width: 20px;
-        height: 20px;
+      header,
+      #description,
+      footer {
+        color: var(--muted);
       }
       h1 {
         margin: 12px 0 6px;
@@ -47,9 +46,6 @@
         font-weight: 500;
         line-height: 1.25;
         overflow-wrap: anywhere;
-      }
-      #description {
-        color: var(--muted);
       }
       #buttons {
         display: grid;
@@ -67,7 +63,7 @@
         cursor: pointer;
       }
       button:hover:enabled {
-        background: var(--button-hover);
+        filter: brightness(0.94);
       }
       button:focus-visible {
         outline: 2px solid var(--focus);
@@ -79,13 +75,12 @@
       }
       footer {
         font-size: 12px;
-        color: var(--muted);
       }
     </style>
   </head>
   <body>
     <main role="alertdialog" aria-labelledby="title" aria-describedby="description">
-      <header><img src="/icons/icon-green-128.png" alt="" />Playwriter</header>
+      <header><img src="/icons/icon-green-128.png" width="20" height="20" alt="" />Playwriter</header>
       <h1 id="title"></h1>
       <p id="description"></p>
       <div id="buttons">

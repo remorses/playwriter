@@ -36,6 +36,7 @@ import {
 } from 'playwriter/src/protocol'
 import { handleGhostBrowserCommand, type GhostBrowserCommandParams } from 'playwriter/src/ghost-browser'
 import { RemoteTunnel } from './remote-tunnel'
+import { getNamedUrls } from 'playwriter/src/site-approval'
 import {
   approveSiteInTab,
   checkTabCommand,
@@ -1528,15 +1529,15 @@ async function handleCommand(
   if (msg.method !== 'forwardCDPCommand') return
 
   // Reject whole-profile commands before routing: from tunneled relays, and when each site needs an approval.
-  if (remoteRuntime) {
-    const rejection = getRemoteCdpCommandRejection(msg.params.method)
+  const asking = await isAskingBeforeNewSite()
+  if (remoteRuntime || asking) {
+    const when = asking ? 'while "Ask before agents use a new site" is on' : undefined
+    const rejection = getRemoteCdpCommandRejection(msg.params.method, when)
     if (rejection) {
       throw new Error(rejection)
     }
-  } else if (await isAskingBeforeNewSite()) {
-    const rejection = getRemoteCdpCommandRejection(msg.params.method, 'while "Ask before agents use a new site" is on')
-    if (rejection) {
-      throw new Error(rejection)
+    if (asking && msg.params.method.startsWith('Storage.')) {
+      throw new Error(`${msg.params.method} is not allowed ${when}: it can change the data of any site.`)
     }
   }
 
@@ -1565,15 +1566,8 @@ async function handleCommand(
   if (msg.params.method === 'Page.navigate') {
     await requireSite({ url: msg.params.params?.url, tabId: targetTabId })
   }
-  // These commands can read a site that no tab shows
-  if (msg.params.method === 'Network.getCookies' && (await isAskingBeforeNewSite())) {
-    for (const url of (msg.params.params as Protocol.Network.GetCookiesRequest | undefined)?.urls ?? []) {
-      await requireSite({ url, tabId: targetTabId })
-    }
-  }
-  if (msg.params.method === 'Network.loadNetworkResource') {
-    const { url } = msg.params.params as Protocol.Network.LoadNetworkResourceRequest
-    await requireSite({ url, tabId: targetTabId })
+  for (const url of getNamedUrls(msg.params.method, msg.params.params)) {
+    await requireSite({ url, tabId: targetTabId, action: 'data' })
   }
 
   const debuggee = targetTabId ? { tabId: targetTabId } : undefined
@@ -1660,7 +1654,7 @@ async function handleCommand(
       const tab = await createTabInPreferredWindow({ url, active: false })
       if (!tab.id) throw new Error('Failed to create tab')
       const tabId = tab.id
-      await approveSiteInTab({ tabId, url })
+      if (await isAskingBeforeNewSite()) await approveSiteInTab({ tabId, url })
       setTabConnecting(tabId, { groupTitle, groupKey, groupColor })
       logger.debug('Created tab:', tabId, 'waiting for it to load...')
       await sleep(100)

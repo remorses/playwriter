@@ -17,7 +17,8 @@ describe('site approval', () => {
   const site = http.createServer((request, response) => {
     loadedUrls.push(`${request.headers.host?.split(':')[0]}${request.url}`)
     response.setHeader('content-type', 'text/html')
-    response.end(`<title>${request.headers.host?.split(':')[0]}</title><a id="link" href="http://127.0.0.1:${sitePort}/linked">link</a>`)
+    const frame = request.url === '/moved' ? `<iframe src="http://localhost:${sitePort}/frame"></iframe>` : ''
+    response.end(`${frame}<title>${request.headers.host?.split(':')[0]}</title><a id="link" href="http://127.0.0.1:${sitePort}/linked">link</a>`)
   })
 
   const runInWorker = async (menuItemId: string) => {
@@ -43,6 +44,15 @@ describe('site approval', () => {
     })
     return (await response.json()) as { text: string; isError: boolean }
   }
+  /** Forgets all answers, then opens an allowed tab in a new session. */
+  const openAllowedTab = async () => {
+    await forgetAnswers()
+    const sessionId = await newSession()
+    const opening = execute({ sessionId, code: js`state.page = await context.newPage(); await state.page.goto('http://localhost:${sitePort}/start')` })
+    await answer('tab')
+    await opening
+    return sessionId
+  }
   const approvalPages = () => testCtx!.browserContext.pages().filter((page) => page.url().includes('approval.html'))
   /** Waits for the approval window, answers it and returns the question. `Escape` closes it without an answer. */
   const answer = async (button: 'tab' | 'chrome' | 'deny' | 'Escape') => {
@@ -51,8 +61,9 @@ describe('site approval', () => {
     await page.bringToFront()
     await page.locator('#deny:enabled').waitFor()
     const question = await page.title()
-    if (process.env.APPROVAL_SCREENSHOT) await page.screenshot({ path: process.env.APPROVAL_SCREENSHOT })
-    await Promise.all([page.waitForEvent('close'), button === 'Escape' ? page.keyboard.down('Escape') : page.locator(`#${button}`).click()])
+    // The window can close before Playwright confirms the click
+    const act = button === 'Escape' ? page.keyboard.down('Escape') : page.locator(`#${button}`).click()
+    await Promise.all([page.waitForEvent('close'), act.catch(() => {})])
     return question
   }
 
@@ -91,12 +102,15 @@ describe('site approval', () => {
 
   it('releases a tab that moved to a new site without an agent action, and does not ask', async () => {
     await forgetAnswers()
-    // The user shares a tab, then opens another site in it
+    // The user shares a tab, two sessions connect, then the user opens another site in the tab
     const page = await testCtx!.browserContext.newPage()
     const worker = await getExtensionServiceWorker(testCtx!.browserContext)
     await worker.evaluate(() => (globalThis as any).toggleExtensionForActiveTab())
+    const sessions = [await newSession(), await newSession()]
+    for (const sessionId of sessions) await execute({ sessionId, code: js`return context.pages().length` })
     await page.goto(`http://127.0.0.1:${sitePort}/moved`)
-    const result = await execute({ sessionId: await newSession(), code: js`return context.pages().map((page) => page.url()).filter((url) => url.includes('moved'))` })
+    await page.waitForTimeout(1000)
+    const result = await execute({ sessionId: sessions[0], code: js`return context.pages().map((page) => page.url()).filter((url) => url.includes('moved'))` })
     const state = await worker.evaluate(async () => {
       const [tab] = await chrome.tabs.query({ url: '*://127.0.0.1/moved' })
       return globalThis.getExtensionState().tabs.get(tab.id!)?.state ?? 'released'
@@ -122,11 +136,7 @@ describe('site approval', () => {
   }, 60000)
 
   it('holds commands after a link leads to a new site', async () => {
-    await forgetAnswers()
-    const sessionId = await newSession()
-    const opening = execute({ sessionId, code: js`state.page = await context.newPage(); await state.page.goto('http://localhost:${sitePort}/start')` })
-    await answer('tab')
-    await opening
+    const sessionId = await openAllowedTab()
     const running = execute({ sessionId, code: js`await state.page.click('#link'); await state.page.waitForURL('**/linked'); return await state.page.title()` })
     const question = await answer('chrome')
     const result = await running
@@ -134,11 +144,7 @@ describe('site approval', () => {
   }, 60000)
 
   it('lets a second session connect while a question waits, then connects the tab again', async () => {
-    await forgetAnswers()
-    const first = await newSession()
-    const opening = execute({ sessionId: first, code: js`state.page = await context.newPage(); await state.page.goto('http://localhost:${sitePort}/start')` })
-    await answer('tab')
-    await opening
+    const first = await openAllowedTab()
     const running = execute({ sessionId: first, code: js`await state.page.click('#link'); await state.page.waitForURL('**/linked')`, timeout: 5000 })
     await expect.poll(() => approvalPages().length, { timeout: 10000 }).toBe(1)
     const second = await newSession()
@@ -153,12 +159,8 @@ describe('site approval', () => {
     expect({ waiting: waiting.text, question }).toEqual({ waiting: '[return value] 0', question: 'Allow agents to use 127.0.0.1?' })
   }, 60000)
 
-  it('asks before an agent loads a resource of another site', async () => {
-    await forgetAnswers()
-    const sessionId = await newSession()
-    const opening = execute({ sessionId, code: js`state.page = await context.newPage(); await state.page.goto('http://localhost:${sitePort}/start')` })
-    await answer('tab')
-    await opening
+  it('asks before an agent uses a resource or a cookie of another site without a tab', async () => {
+    const sessionId = await openAllowedTab()
     const running = execute({
       sessionId,
       code: js`
@@ -171,6 +173,14 @@ describe('site approval', () => {
     await answer('deny')
     expect((await running).text).toContain('did not allow agents to use 127.0.0.1')
     expect(loadedUrls).not.toContain('127.0.0.1/resource')
+    const cookie = await execute({ sessionId, code: js`await context.addCookies([{ name: 'a', value: 'b', domain: '127.0.0.1', path: '/' }])` })
+    expect(cookie.text).toContain('did not allow agents to use 127.0.0.1')
+    expect(await testCtx!.browserContext.cookies(`http://127.0.0.1:${sitePort}`)).toEqual([])
+    const clear = await execute({
+      sessionId,
+      code: js`await (await getCDPSession({ page: state.page })).send('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:${sitePort}', storageTypes: 'all' })`,
+    })
+    expect(clear.text).toContain('Storage.clearDataForOrigin is not allowed while')
   }, 60000)
 
   it('closing the window blocks the action, saves no answer, and an icon click shows the question', async () => {
