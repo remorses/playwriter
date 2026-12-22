@@ -1,6 +1,12 @@
 // "Ask before agents use a new site" mode: settings, saved answers, the question window and the checks.
 // The rules are in playwriter/src/site-approval.ts.
-import { getCommandKind, getSite, getSiteDecision, type SiteApprovals, type SiteQuestion } from 'playwriter/src/site-approval'
+import {
+  getCommandKind,
+  getSite,
+  getSiteDecision,
+  type SiteApprovals,
+  type SiteQuestion,
+} from 'playwriter/src/site-approval'
 
 const SETTING_KEY = 'playwriterAskBeforeNewSite'
 const APPROVALS_KEY = 'playwriterSiteApprovals'
@@ -91,7 +97,8 @@ async function showQuestionWindow(question: SiteQuestion): Promise<ApprovalAnswe
       ? {}
       : { left: Math.round(opener.left + (opener.width - size.width) / 2), top: opener.top + 80 }
   try {
-    const created = await chrome.windows.create({ url: `${QUESTION_PAGE_PATH}#${id}`, type: 'popup', focused: true, ...size, ...position })
+    const url = `${QUESTION_PAGE_PATH}#${id}`
+    const created = await chrome.windows.create({ url, type: 'popup', focused: true, ...size, ...position })
     const open = openQuestions.get(id)
     if (open) open.windowId = created?.id
     return await answered
@@ -181,7 +188,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // ---- Checks ----
 
 const deniedMessage = (target: string) =>
-  `The user did not allow agents to use ${target}. Do not try again unless the user asks you to. The user can forget this answer in the Playwriter icon menu.`
+  `The user did not allow agents to use ${target}. Do not try again unless the user asks you to. ` +
+  'The user can forget this answer in the Playwriter icon menu.'
 const waitingMessage = (target: string) =>
   `Chrome is asking the user to allow agents to use ${target}. Tell the user to answer the Playwriter window, then try again.`
 
@@ -206,7 +214,11 @@ function requireAllowed(answer: ApprovalAnswer, target: string): void {
  * Checks an action that names its URL, before Chrome loads the URL. `use` is a tab that shows the
  * URL already (attachTab, closeTab), `open` loads it.
  */
-export async function requireSite(options: { url: string | undefined; tabId?: number; action?: 'open' | 'use' }): Promise<void> {
+export async function requireSite(options: {
+  url: string | undefined
+  tabId?: number
+  action?: 'open' | 'use'
+}): Promise<void> {
   const { url, tabId, action = 'open' } = options
   const site = getSite(url)
   if (!(await isAskingBeforeNewSite()) || !site) return
@@ -236,7 +248,11 @@ function isInUse(tabId: number | undefined): boolean {
  * nobody asked for the site, for example an advertising popup or a tab that the user moved to
  * another site, so `release` disconnects the tab without a question.
  */
-export async function checkTabCommand(options: { tabId: number; method: string; release: (tabId: number) => Promise<void> }): Promise<void> {
+export async function checkTabCommand(options: {
+  tabId: number
+  method: string
+  release: (tabId: number) => Promise<void>
+}): Promise<void> {
   const { tabId, method, release } = options
   if (!(await isAskingBeforeNewSite())) return
   const kind = getCommandKind(method)
@@ -253,8 +269,12 @@ export async function checkTabCommand(options: { tabId: number; method: string; 
   }
   if (decision === 'deny') return refuse(deniedMessage(site))
   const question: SiteQuestion = { action: 'use', site, tabId }
-  if (kind === 'setup' && !isInUse(tabId) && !isInUse(tab?.openerTabId) && !pendingAnswers.has(JSON.stringify(question))) {
-    return refuse(`Playwriter released this tab: it shows ${site}, which the user did not allow yet. To use ${site}, open its URL with page.goto(), and Chrome asks the user.`)
+  const asked = pendingAnswers.has(JSON.stringify(question))
+  if (kind === 'setup' && !asked && !isInUse(tabId) && !isInUse(tab?.openerTabId)) {
+    return refuse(
+      `Playwriter released this tab: it shows ${site}, which the user did not allow yet. ` +
+        `To use ${site}, open its URL with page.goto(), and Chrome asks the user.`,
+    )
   }
   // Setup commands wait for the answer, so the page works after an approval. Actions time out with a reason.
   const answer = await (kind === 'setup' ? ask(question) : askForAction(question, site))

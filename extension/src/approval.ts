@@ -21,7 +21,8 @@ function showQuestion(question: SiteQuestion): void {
   } else {
     const site = question.site === LOCAL_FILES ? 'your local files' : question.site
     // Break long names after a dot, not inside a label
-    name.append(...site.split('.').flatMap((label, index) => (index === 0 ? [label] : [document.createElement('wbr'), `.${label}`])))
+    const labels = site.split('.').map((label, index) => (index === 0 ? [label] : [document.createElement('wbr'), `.${label}`]))
+    name.append(...labels.flat())
     byId('title').append('Allow agents to use ', name)
     byId('tab').textContent = 'Allow until this tab closes'
   }
