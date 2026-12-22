@@ -1,0 +1,38 @@
+import { describe, expect, test } from 'vitest'
+import { getSite, getSiteDecision, type SiteApprovals } from './site-approval.js'
+
+describe('site approval', () => {
+  test('names the site of a URL', () => {
+    const urls = [
+      'https://www.example.com/a?b',
+      'http://localhost:3000/',
+      'https://mail.google.com/',
+      'file:///etc/hosts',
+      'blob:https://example.com/id',
+      'about:blank',
+      'data:text/html,hi',
+      'not a url',
+      undefined,
+    ]
+    expect(urls.map(getSite)).toEqual(['example.com', 'localhost', 'mail.google.com', 'local files', 'example.com', null, null, null, null])
+  })
+
+  test('applies decisions to subdomains, but not to parents or similar names', () => {
+    const approvals: SiteApprovals = { sites: { 'example.com': 'allow', 'admin.example.com': 'deny', 'mail.google.com': 'allow' }, tabs: {} }
+    const decide = (site: string) => getSiteDecision({ approvals, site })
+    expect({
+      same: decide('example.com'),
+      subdomain: decide('docs.example.com'),
+      deniedSubdomain: decide('eu.admin.example.com'),
+      parent: decide('google.com'),
+      sibling: decide('accounts.google.com'),
+      similar: decide('notexample.com'),
+    }).toEqual({ same: 'allow', subdomain: 'allow', deniedSubdomain: 'deny', parent: null, sibling: null, similar: null })
+  })
+
+  test('an approval in one tab applies only to that tab and wins over a denial', () => {
+    const approvals: SiteApprovals = { sites: { 'example.com': 'deny' }, tabs: { 1: ['example.com'] } }
+    expect(getSiteDecision({ approvals, site: 'example.com', tabId: 1 })).toBe('allow')
+    expect(getSiteDecision({ approvals, site: 'example.com', tabId: 2 })).toBe('deny')
+  })
+})
