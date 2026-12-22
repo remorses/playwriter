@@ -368,6 +368,7 @@ Also works on a LAN without traforo (`PLAYWRITER_HOST=192.168.1.10`). Full guide
 - **Origin validation**: Only our extension IDs allowed (browsers can't spoof Origin)
 - **Controlled tab scope**: Tabs are controlled after an extension click. Playwriter never opens a tab on its own. New tabs are created only when code calls `context.newPage()`.
 - **Visible automation**: Chrome shows automation banner on controlled tabs
+- **Ask before a new site (optional)**: Check "Ask before agents use a new site" in the icon menu, and Chrome asks you before an agent opens or uses a site that you did not allow. It is not a sandbox: on an allowed site, agent code runs with your logins, and scripts or event listeners that an agent set up in a tab can still run on the next site of that tab before you answer.
 - **No remote access**: Malicious websites cannot connect
 
 ## Telemetry
