@@ -12,6 +12,11 @@
 - User, 2026-12-15: CLI sessions get the same per page: "a session can mark a page to be self closing later, so I don't end up with a thousand tabs ... automatically disable the idle close when the agent uses handoff".
 - User, 2026-12-15: "Why not do this in the fork instead so we can augment the Playwright API? and make it look much cleaner."
 - (agent) `context.newPage({ idleTimeoutMs })` in the Playwright fork (and patchright-playwriter) sends `idleTimeoutMs` with `Target.createTarget`. The relay strips it and keeps one timer per tab, armed while its session is idle: no execute running (CLI, MCP) or no connected process (SDK). `handoff` in the executor tells the relay to forget the tab. One API and one mechanism for SDK and CLI. A relay restart drops the marks and the tab stays open.
+- User, 2026-12-22: "double check logic for idle option. that make sure it does work." Found by running 22 cases on a real browser, now fixed:
+- (agent) The idle close waits until the extension is connected and has announced its tabs, else closing does nothing and the tabs stay open. Tabs announced again after a reconnect are not recorded as library tabs.
+- (agent) `Target.createTarget` records the tab itself, so a process killed during `newPage()` does not leave it open.
+- (agent) `idleTabs` stores the stable extension key, never the connection id, which changes on every reconnect.
+- (agent) A process that waits for or has the `exclusive` turn counts as using the session. A new session lives at least 30s, so a slow process can still connect to it.
 - Rejected: a separate `newPage()` helper in the execute scope with executor timers (a second way to create pages, CLI only).
 - Rejected: a reaper process per skill (duplicated, races new runs), `window.close()` timers in the page (Chrome blocks them), a per-tab CDP activity timer in the relay or extension (any connect resets it).
 - Lost: a relay restart forgets the session, so its tabs stay open. A client of the CLI executor (`playwriter -s <id> -e`) on a named session counts as connected until the session is deleted.

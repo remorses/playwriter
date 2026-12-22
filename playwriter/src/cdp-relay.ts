@@ -147,6 +147,8 @@ const MAX_SESSION_NAME_LENGTH = 100
 /** Prefix of the virtual session ids returned for Target.attachToBrowserTarget (browser.newBrowserCDPSession()) */
 const BROWSER_SESSION_PREFIX = 'playwriter-browser-'
 const MIN_SESSION_IDLE_TIMEOUT_MS = 1_000
+// A new session lives at least this long, so a slow process still finds it. Same as Playwright's connect timeout
+const SESSION_CONNECT_TIMEOUT_MS = 30_000
 // Repeats the queue status so waiting processes keep logging, and fetch body timeouts (300s) never hit
 const EXCLUSIVE_STATUS_INTERVAL_MS = 30_000
 // setTimeout fires at once for longer delays
@@ -547,6 +549,15 @@ export async function startPlayWriterCDPRelayServer({
     return false
   }
 
+  // A process that waits for or has the exclusive turn is not connected yet, but will use the session
+  function sessionInUse(sessionId: string): boolean {
+    return sessionHasClients(sessionId) || [...namedSessions].some(([key, id]) => id === sessionId && exclusiveQueues.has(key))
+  }
+
+  function extensionReady(extensionId?: string | null): boolean {
+    return Boolean(extensionId && getExtensionConnection(extensionId)?.inventoryReady)
+  }
+
   function stopIdleTimer(sessionId: string) {
     const idle = idleSessions.get(sessionId)
     if (idle) {
@@ -556,28 +567,33 @@ export async function startPlayWriterCDPRelayServer({
   }
 
   // Restarts the countdown. Runs when a session is created or reused and when its last client disconnects.
-  function startIdleTimer(sessionId: string) {
+  function startIdleTimer(sessionId: string, minDelayMs = 0) {
     const idle = idleSessions.get(sessionId)
-    if (!idle || sessionHasClients(sessionId)) {
+    if (!idle || sessionInUse(sessionId)) {
       stopIdleTimer(sessionId)
       return
     }
     clearTimeout(idle.timer)
     idle.timer = setTimeout(() => {
       idle.timer = undefined
-      if (sessionHasClients(sessionId)) {
+      if (sessionInUse(sessionId)) {
+        return
+      }
+      const extensionId = executorManager?.getSession(sessionId)?.getSessionMetadata().extensionId
+      // Its tabs cannot be closed now, so count down again
+      if (!extensionReady(extensionId)) {
+        startIdleTimer(sessionId)
         return
       }
       logger?.log(pc.yellow(`[session ${sessionId}] No client for ${idle.idleTimeoutMs}ms, deleting it and closing its tabs`))
       // Forget first, so a session/new arriving while tabs close creates a fresh session
       forgetSession(sessionId)
-      const extensionId = executorManager?.getSession(sessionId)?.getSessionMetadata().extensionId
       closeTabs({ extensionId, targetIds: [...idle.libTabs] })
         .then(() => deleteSession({ sessionId, closeCreatedTabs: false }))
         .catch((error) => {
           logger?.error(`[session ${sessionId}] Idle delete failed:`, error)
         })
-    }, idle.idleTimeoutMs)
+    }, Math.max(idle.idleTimeoutMs, minDelayMs))
   }
 
   // A page that attaches with an idle session's key while one of its clients is connected was opened by
@@ -635,6 +651,10 @@ export async function startPlayWriterCDPRelayServer({
       tab.timer = busy
         ? undefined
         : setTimeout(() => {
+            if (!extensionReady(tab.extensionId)) {
+              updateIdleTabs(sessionId)
+              return
+            }
             idleTabs.delete(targetId)
             logger?.log(pc.yellow(`[session ${sessionId}] Idle for ${tab.idleTimeoutMs}ms, closing tab ${targetId}`))
             void closeTabs({ extensionId: tab.extensionId, targetIds: [targetId] })
@@ -1146,8 +1166,12 @@ export async function startPlayWriterCDPRelayServer({
             tabGroupColor: clientTabGroupColor,
           },
         })) as Protocol.Target.CreateTargetResponse
-        if (idleSessionId && idleTimeoutMs !== undefined && resolvedExtensionId) {
-          idleTabs.set(created.targetId, { sessionId: idleSessionId, extensionId: resolvedExtensionId, idleTimeoutMs })
+        // The process may be killed before the tab attaches, so do not wait for rememberLibTab
+        if (client?.sessionId) {
+          idleSessions.get(client.sessionId)?.libTabs.add(created.targetId)
+        }
+        if (idleSessionId && idleTimeoutMs !== undefined && conn) {
+          idleTabs.set(created.targetId, { sessionId: idleSessionId, extensionId: conn.stableKey, idleTimeoutMs })
           updateIdleTabs(idleSessionId)
         }
         return created
@@ -2609,7 +2633,8 @@ export async function startPlayWriterCDPRelayServer({
                   ownerKey: targetOwnerKey,
                 }),
               )
-              if (targetParams.targetInfo.type === 'page') {
+              // Before that the extension re-announces old tabs, also ones the user opened
+              if (targetParams.targetInfo.type === 'page' && currentExtState?.inventoryReady) {
                 rememberLibTab({ ownerKey: targetOwnerKey, targetId: targetParams.targetInfo.targetId })
               }
 
@@ -3468,6 +3493,8 @@ export async function startPlayWriterCDPRelayServer({
       queue.splice(index, 1)
       if (queue.length === 0) {
         exclusiveQueues.delete(key)
+        const sessionId = namedSessions.get(key)
+        if (sessionId) startIdleTimer(sessionId)
         return
       }
       if (index === 0) {
@@ -3751,8 +3778,8 @@ export async function startPlayWriterCDPRelayServer({
     if (idleTimeoutMs !== undefined) {
       idleSessions.set(id, { libTabs: new Set(), ...idleSessions.get(id), idleTimeoutMs })
     }
-    // The caller connects right after this response; a full countdown covers that gap
-    startIdleTimer(id)
+    // The caller connects right after this response
+    startIdleTimer(id, SESSION_CONNECT_TIMEOUT_MS)
     const metadata = executor.getSessionMetadata()
     return c.json({
       id,

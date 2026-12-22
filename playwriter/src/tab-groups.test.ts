@@ -736,6 +736,94 @@ describe('Session tab groups', () => {
     expect(groups.some((g) => g.title === 'agent-exclusive')).toBe(false)
   }, 60000)
 
+  it('idle close waits for the exclusive turn and for a disconnected extension', async () => {
+    const newSession = async (body: object) => {
+      const response = await fetch(`${SERVER_URL}/cli/session/new`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ client: 'sdk', tabGroup: 'agent-away', ...body }),
+      })
+      return ((await response.json()) as { id: string }).id
+    }
+    const openTab = async (sessionId: string, options?: { idleTimeoutMs: number }) => {
+      const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT, sessionId, tabGroup: 'agent-away' }))
+      const page = await browser.contexts()[0].newPage(options)
+      await page.evaluate(() => {
+        document.title = 'away-tab'
+      })
+      return browser
+    }
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    const serviceWorker = await getExtensionServiceWorker(testCtx!.browserContext)
+    // by title: tabs leave their group while the extension is disconnected
+    const tabCount = () => serviceWorker.evaluate(async () => (await chrome.tabs.query({ title: 'away-tab' })).length)
+
+    // lets the test drop the extension's relay socket and block the reconnect
+    await serviceWorker.evaluate(() => {
+      const RealWebSocket = WebSocket
+      const realSend = RealWebSocket.prototype.send
+      let relaySocket: WebSocket | undefined
+      RealWebSocket.prototype.send = function (data) {
+        relaySocket = this
+        return realSend.call(this, data)
+      }
+      Object.assign(globalThis, {
+        dropRelay() {
+          globalThis.WebSocket = new Proxy(RealWebSocket, {
+            construct() {
+              throw new Error('blocked by test')
+            },
+          })
+          relaySocket?.close()
+        },
+        allowRelay() {
+          globalThis.WebSocket = RealWebSocket
+          RealWebSocket.prototype.send = realSend
+        },
+      })
+    })
+
+    const named = await openTab(await newSession({ name: 'away', idleTimeoutMs: 1000 }))
+    const turn = new AbortController()
+    await fetch(`${SERVER_URL}/cli/session/exclusive`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ name: 'away' }),
+      signal: turn.signal,
+    })
+    await named.close()
+    const plain = await openTab(await newSession({}), { idleTimeoutMs: 1000 })
+    await sleep(1500)
+    const openWhileTurnIsHeld = await tabCount()
+
+    // drop first, so no idle countdown ends before the extension is away
+    await serviceWorker.evaluate(() => (globalThis as unknown as { dropRelay(): void }).dropRelay())
+    await plain.close()
+    turn.abort()
+    await sleep(1500)
+    const openWhileExtensionIsAway = await tabCount()
+    await serviceWorker.evaluate(() => (globalThis as unknown as { allowRelay(): void }).allowRelay())
+    await expect
+      .poll(
+        async () => {
+          const response = await fetch(`${SERVER_URL}/extensions/status`)
+          const { extensions } = (await response.json()) as { extensions: Array<{ inventoryReady: boolean }> }
+          return extensions.some((extension) => extension.inventoryReady)
+        },
+        { timeout: 15_000 },
+      )
+      .toBe(true)
+    await expect.poll(tabCount, { timeout: 5_000 }).toBe(0)
+
+    expect({ openWhileTurnIsHeld, openWhileExtensionIsAway }).toMatchInlineSnapshot(`
+      {
+        "openWhileExtensionIsAway": 2,
+        "openWhileTurnIsHeld": 2,
+      }
+    `)
+  }, 60000)
+
   it('releasePage leaves the tab open, detached and ungrouped, and hidden from later sessions', async () => {
     const newSession = async () => {
       const response = await fetch(`${SERVER_URL}/cli/session/new`, {
