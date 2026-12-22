@@ -473,6 +473,16 @@ export type CreatedRelaySession = {
   reused?: boolean
 }
 
+/** One line of the POST /cli/session/exclusive response. */
+export type ExclusiveStatus = {
+  /** Processes before this one, the current holder included. 0: it is this process's turn */
+  ahead: number
+  /** Who has the turn: "render.ts (pid 123)" */
+  holder: string
+  /** How long the holder has had the turn */
+  heldMs: number
+}
+
 export type PlaywriterBrowserConnection = {
   browser: Browser
   /** The browser profile this connection controls. */
@@ -597,6 +607,88 @@ export async function deleteRelaySession({
   return { warning: result.warning }
 }
 
+const formatSeconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
+
+/**
+ * Waits until no other process has the turn on this named session. The open request is the turn: the
+ * relay passes it on when the request ends, also when this process crashes.
+ */
+async function waitForExclusiveTurn({
+  port,
+  browserId,
+  name,
+  signal,
+  log,
+}: {
+  port: number
+  browserId: string
+  name: string
+  signal?: AbortSignal
+  log: (message: string) => void
+}): Promise<{ release(): void }> {
+  signal?.throwIfAborted()
+  const controller = new AbortController()
+  const release = () => controller.abort()
+  // Only while waiting: an AbortSignal.timeout() that fires later must not give up the turn
+  const onAbort = () => controller.abort(signal?.reason)
+  signal?.addEventListener('abort', onAbort)
+  const startedAt = Date.now()
+  let waited = false
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/cli/session/exclusive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        extensionId: browserId,
+        name,
+        owner: `${path.basename(process.argv[1] || process.title)} (pid ${process.pid})`,
+      }),
+      signal: controller.signal,
+    })
+    if (!response.ok || !response.body) {
+      const result = (await response.json().catch(() => ({}))) as { error?: string }
+      throw new Error(
+        result.error ||
+          `The running Playwriter relay does not support exclusive (HTTP ${response.status}). Update playwriter and restart the relay on port ${port}.`,
+      )
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffered = ''
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) {
+        throw new Error(`The Playwriter relay stopped while waiting for exclusive session "${name}"`)
+      }
+      const lines = (buffered + value).split('\n')
+      buffered = lines.pop() || ''
+      for (const line of lines) {
+        const { ahead, holder, heldMs } = JSON.parse(line) as ExclusiveStatus
+        if (ahead === 0) {
+          // From here the turn is ours: a later abort must not release it while we connect
+          signal?.throwIfAborted()
+          signal?.removeEventListener('abort', onAbort)
+          if (waited) {
+            log(`Got exclusive session "${name}" after ${formatSeconds(Date.now() - startedAt)}`)
+          }
+          // Keep reading the repeated status lines, else fetch times out and ends the request
+          void (async () => {
+            while (!(await reader.read()).done);
+          })().catch(() => undefined)
+          return { release }
+        }
+        waited = true
+        const others = ahead > 1 ? `, ${ahead - 1} more ahead` : ''
+        log(`Waiting for exclusive session "${name}": ${holder} has used it for ${formatSeconds(heldMs)}${others}`)
+      }
+    }
+  } catch (error) {
+    release()
+    throw error
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
 /**
  * Connects Playwright to the user's Chrome through the Playwriter extension: starts the relay if
  * needed, creates a session and connects over CDP.
@@ -619,6 +711,8 @@ export async function connectViaExtension({
   closeTabsOnEnd = false,
   sessionName,
   idleTimeoutMs,
+  exclusive = false,
+  signal,
   logger,
 }: {
   port?: number
@@ -639,6 +733,14 @@ export async function connectViaExtension({
    * Cannot be combined with closeTabsOnEnd.
    */
   idleTimeoutMs?: number
+  /**
+   * Use the named session one process at a time, so processes can share one tab. Waits until every
+   * earlier exclusive connection with this sessionName closed or its process ended, and logs who it
+   * waits for. Every process that uses the tab must pass it. Needs sessionName.
+   */
+  exclusive?: boolean
+  /** Stops waiting for the exclusive turn, e.g. AbortSignal.timeout(60_000). No effect once connected. */
+  signal?: AbortSignal
   /**
    * Pick which browser to use when the extension runs in more than one browser
    * or profile. Return one item of the array. Called even with a single browser.
@@ -686,6 +788,20 @@ export async function connectViaExtension({
   if (closeTabsOnEnd && idleTimeoutMs !== undefined) {
     throw new Error('Pass closeTabsOnEnd or idleTimeoutMs, not both: with idleTimeoutMs the relay closes the tabs later')
   }
+  if (exclusive && sessionName === undefined) {
+    throw new Error('exclusive needs sessionName: it is the session processes take turns on')
+  }
+  const chromium = await getChromium({ patchright })
+  const turn =
+    exclusive && sessionName !== undefined
+      ? await waitForExclusiveTurn({
+          port,
+          browserId: selected.id,
+          name: sessionName,
+          signal,
+          log: (message) => (logger ? logger.log(message) : console.warn(message)),
+        })
+      : undefined
   const session = await createRelaySession({
     port,
     browserId: selected.id,
@@ -694,12 +810,14 @@ export async function connectViaExtension({
     patchright,
     name: sessionName,
     idleTimeoutMs,
+  }).catch((cause) => {
+    turn?.release()
+    throw cause
   })
   // The relay deletes idle sessions itself. Old relays don't echo idleTimeoutMs: delete on close
   // as before, and close the tabs then, so they never stay open forever.
   const relayDeletesSession = idleTimeoutMs !== undefined && session.idleTimeoutMs === idleTimeoutMs
   const closeCreatedTabs = closeTabsOnEnd || (idleTimeoutMs !== undefined && !relayDeletesSession)
-  const chromium = await getChromium({ patchright })
   const browser = await chromium
     .connectOverCDP(
       getCdpUrl({
@@ -716,6 +834,7 @@ export async function connectViaExtension({
       if (!relayDeletesSession) {
         await deleteRelaySession({ port, sessionId: session.id }).catch(() => undefined)
       }
+      turn?.release()
       throw cause
     })
 
@@ -740,7 +859,7 @@ export async function connectViaExtension({
       } else if (warning) {
         console.warn(warning)
       }
-    })()
+    })().finally(() => turn?.release())
     return closing
   }
 

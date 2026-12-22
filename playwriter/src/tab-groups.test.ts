@@ -5,6 +5,10 @@
  * - `/cli/session/update` renames the group and moves its tabs.
  */
 
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import dedent from 'string-dedent'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import {
   setupTestContext,
@@ -645,6 +649,91 @@ describe('Session tab groups', () => {
       headers: JSON_HEADERS,
       body: JSON.stringify({ sessionId: sdkSessionId }),
     })
+  }, 60000)
+
+  it('exclusive lets processes share one tab in arrival order, logs the wait, and a killed process gives up its turn', async () => {
+    const TS = dedent`
+      import { connectViaExtension } from ${JSON.stringify(new URL('./relay-client.ts', import.meta.url).href)}
+      const connect = async () => {
+        await using connection = await connectViaExtension({
+          tabGroup: 'agent-exclusive',
+          sessionName: 'exclusive-test',
+          idleTimeoutMs: 1000,
+          exclusive: true,
+          signal: AbortSignal.timeout(Number(process.env.WAIT_MS)),
+          logger: { log: (line) => console.log('LOG ' + line) },
+        })
+        const context = connection.browser.contexts()[0]
+        console.log('TURN tabs=' + context.pages().length)
+        await new Promise((resolve) => process.stdin.once('data', resolve))
+      }
+      await connect().then(() => console.log('CLOSED'), (error) => console.log('ERROR ' + error.name))
+      process.exit(0)
+    `
+    const start = ({ waitMs = 30_000 } = {}) => {
+      const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', TS], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        env: { ...process.env, PLAYWRITER_PORT: String(TEST_PORT), WAIT_MS: String(waitMs) },
+        stdio: ['pipe', 'pipe', 'inherit'],
+      })
+      let output = ''
+      child.stdout.setEncoding('utf8').on('data', (chunk) => (output += chunk))
+      const waitForOutput = async (text: string) => {
+        while (!output.includes(text)) {
+          await once(child.stdout, 'data', { signal: AbortSignal.timeout(20_000) })
+        }
+      }
+      return { child, waitForOutput, output: () => output.replace(/pid \d+/g, 'pid N').replace(/\d+\.\ds/g, 'Ns') }
+    }
+
+    // the signal only limits the wait, so it must not end the turn of the first process
+    const killed = start({ waitMs: 5_000 })
+    await killed.waitForOutput('TURN')
+    const second = start()
+    await second.waitForOutput('Waiting')
+    const third = start()
+    await third.waitForOutput('Waiting')
+    const impatient = start({ waitMs: 5_000 })
+    await impatient.waitForOutput('ERROR')
+    const secondHadTurn = second.output().includes('TURN')
+
+    killed.child.kill('SIGKILL')
+    await second.waitForOutput('TURN')
+    await third.waitForOutput(`(pid ${second.child.pid})`)
+    second.child.stdin.write('close\n')
+    await third.waitForOutput('TURN')
+    third.child.stdin.write('close\n')
+    await third.waitForOutput('CLOSED')
+
+    expect(secondHadTurn).toBe(false)
+    expect([killed, second, third, impatient].map((run) => run.output()).join('\n')).toMatchInlineSnapshot(`
+      "LOG Waiting for extension to connect...
+      LOG Extension connected
+      TURN tabs=1
+
+      LOG Waiting for extension to connect...
+      LOG Extension connected
+      LOG Waiting for exclusive session "exclusive-test": node (pid N) has used it for Ns
+      LOG Got exclusive session "exclusive-test" after Ns
+      TURN tabs=1
+      CLOSED
+
+      LOG Waiting for extension to connect...
+      LOG Extension connected
+      LOG Waiting for exclusive session "exclusive-test": node (pid N) has used it for Ns, 1 more ahead
+      LOG Waiting for exclusive session "exclusive-test": node (pid N) has used it for Ns
+      LOG Got exclusive session "exclusive-test" after Ns
+      TURN tabs=1
+      CLOSED
+
+      LOG Waiting for extension to connect...
+      LOG Extension connected
+      LOG Waiting for exclusive session "exclusive-test": node (pid N) has used it for Ns, 2 more ahead
+      ERROR TimeoutError
+      "
+    `)
+    const groups = await waitForGroups((g) => !g.some((group) => group.title === 'agent-exclusive'))
+    expect(groups.some((g) => g.title === 'agent-exclusive')).toBe(false)
   }, 60000)
 
   it('releasePage leaves the tab open, detached and ungrouped, and hidden from later sessions', async () => {

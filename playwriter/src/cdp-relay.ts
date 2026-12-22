@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { stream } from 'hono/streaming'
 import { createAdaptorServer, type HttpBindings } from '@hono/node-server'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { createNodeWebSocket } from '@hono/node-ws'
@@ -46,6 +47,7 @@ import { getRemoteDialRetryMs, parseRemoteControlUrl, REMOTE_DIAL_GIVE_UP_MS, ty
 import type { CloudAuth } from './cloud-client.js'
 import { recordExecute, trackEvent, type SessionKind } from './telemetry.js'
 import type { ExecutorManager } from './executor.js'
+import type { ExclusiveStatus } from './relay-client.js'
 
 /** Session id counter of the relay daemon. One file per port, so relays on other ports never share it. */
 export function defaultSessionCounterPath(port: number): string {
@@ -145,6 +147,8 @@ const MAX_SESSION_NAME_LENGTH = 100
 /** Prefix of the virtual session ids returned for Target.attachToBrowserTarget (browser.newBrowserCDPSession()) */
 const BROWSER_SESSION_PREFIX = 'playwriter-browser-'
 const MIN_SESSION_IDLE_TIMEOUT_MS = 1_000
+// Repeats the queue status so waiting processes keep logging, and fetch body timeouts (300s) never hit
+const EXCLUSIVE_STATUS_INTERVAL_MS = 30_000
 // setTimeout fires at once for longer delays
 const MAX_TIMER_MS = 2_147_483_647
 
@@ -527,6 +531,12 @@ export async function startPlayWriterCDPRelayServer({
   // libTabs: targetIds of tabs the library opened. Idle close closes only these, never tabs the user opened.
   const idleSessions = new Map<string, { idleTimeoutMs: number; libTabs: Set<string>; timer?: ReturnType<typeof setTimeout> }>()
   const namedSessionKey = ({ extensionId, name }: { extensionId: string; name: string }) => `${extensionId}\0${name}`
+
+  // Processes that connect with `exclusive` use a named session one at a time, in arrival order. Each keeps
+  // its /cli/session/exclusive request open while it waits and works, so a crash also gives up its turn.
+  // The first entry has the turn.
+  type ExclusiveTurn = { owner: string; startedAt: number; sendStatus: () => void; end: () => void }
+  const exclusiveQueues = new Map<string, ExclusiveTurn[]>()
 
   function sessionHasClients(sessionId: string): boolean {
     for (const client of store.getState().playwrightClients.values()) {
@@ -3410,6 +3420,66 @@ export async function startPlayWriterCDPRelayServer({
     return c.json({ next: nextSessionNumber })
   })
 
+  // Streams one JSON line per queue change: { ahead: 0 } means it is the caller's turn, until it disconnects
+  app.post('/cli/session/exclusive', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { extensionId?: string; name?: string; owner?: string }
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!name || name.length > MAX_SESSION_NAME_LENGTH) {
+      return c.json({ error: `name must be a non-empty string of at most ${MAX_SESSION_NAME_LENGTH} characters` }, 400)
+    }
+    const conn = getExtensionConnection(body.extensionId || null, { allowFallback: !body.extensionId })
+    if (!conn) {
+      return c.json({ error: `Extension not connected: ${body.extensionId || 'specify extensionId'}` }, 404)
+    }
+    const key = namedSessionKey({ extensionId: conn.stableKey, name })
+    const owner = typeof body.owner === 'string' ? body.owner : 'unknown process'
+    c.header('Content-Type', 'application/x-ndjson')
+    return stream(c, async (output) => {
+      const queue = exclusiveQueues.get(key) ?? []
+      exclusiveQueues.set(key, queue)
+      const turn: ExclusiveTurn = {
+        owner,
+        startedAt: Date.now(),
+        sendStatus() {
+          const [holder] = queue
+          const status: ExclusiveStatus = {
+            ahead: queue.indexOf(turn),
+            holder: holder.owner,
+            heldMs: Date.now() - holder.startedAt,
+          }
+          void output.write(`${JSON.stringify(status)}\n`)
+        },
+        end() {},
+      }
+      const ended = new Promise<void>((resolve) => {
+        turn.end = resolve
+      })
+      output.onAbort(turn.end)
+      queue.push(turn)
+      if (queue[0] !== turn) {
+        logger?.log(pc.yellow(`[exclusive ${name}] ${owner} waits, ${queue[0].owner} has the turn (${queue.length - 1} ahead)`))
+      }
+      turn.sendStatus()
+      const interval = setInterval(turn.sendStatus, EXCLUSIVE_STATUS_INTERVAL_MS)
+      await ended
+      clearInterval(interval)
+
+      const index = queue.indexOf(turn)
+      queue.splice(index, 1)
+      if (queue.length === 0) {
+        exclusiveQueues.delete(key)
+        return
+      }
+      if (index === 0) {
+        queue[0].startedAt = Date.now()
+        logger?.log(pc.green(`[exclusive ${name}] ${owner} finished, ${queue[0].owner} has the turn`))
+      }
+      for (const waiting of queue.slice(index)) {
+        waiting.sendStatus()
+      }
+    })
+  })
+
   app.post('/cli/session/new', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       /** 'sdk' from createRelaySession(): scripts share tabs between processes, so their tabs stay visible */
@@ -4277,6 +4347,12 @@ export async function startPlayWriterCDPRelayServer({
       // Client sockets close after this and would start the timers again
       idleSessions.clear()
       namedSessions.clear()
+      // Open requests would keep server.close() waiting. Empty the queue first, so no waiting process gets a turn
+      for (const queue of exclusiveQueues.values()) {
+        for (const turn of queue.splice(0)) {
+          turn.end()
+        }
+      }
       cloudSessionTracking.clear()
       persistCloudSessions() // Remove the file on graceful shutdown
       server.close()

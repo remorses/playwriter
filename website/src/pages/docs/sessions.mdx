@@ -217,6 +217,33 @@ run 2 ──▶ session/new name=shop ──▶ same session, same tab   ──�
 - `sessionName` needs `idleTimeoutMs`, and `idleTimeoutMs` cannot be combined with `closeTabsOnEnd`.
 - A relay restart forgets the session, so its tabs stay open. Relays older than this feature ignore both options: `close()` then deletes the session and closes its tabs.
 
+### Taking turns on one tab
+
+`sessionName` alone lets two processes drive the same tab **at the same time**. Add `exclusive: true` and they take turns, in arrival order:
+
+```ts
+await using connection = await connectViaExtension({
+  sessionName: 'shop',
+  idleTimeoutMs: 60_000,
+  exclusive: true, // waits here until earlier processes are done
+  signal: AbortSignal.timeout(5 * 60_000), // optional: stop waiting after 5 minutes
+})
+```
+
+A process that waits logs who it waits for, again every 30 seconds and each time the queue moves. It logs to `logger`, or to stderr without one:
+
+```
+Waiting for exclusive session "shop": render.ts (pid 4121) has used it for 3.2s, 1 more ahead
+Waiting for exclusive session "shop": render.ts (pid 4125) has used it for 0.0s
+Got exclusive session "shop" after 7.9s
+```
+
+- The turn ends on `close()`, or when the process exits, crashes or is killed. There is no lock file to clean up.
+- Every process that uses the tab must pass `exclusive`. One that does not pass it never waits.
+- `signal` only limits the wait. It does nothing once connected.
+- Do not open a second exclusive connection with the same name inside one process while the first is open: it waits for itself.
+- `exclusive` needs `sessionName`. The queue is per browser profile.
+
 ### Self-closing tabs
 
 Any session, SDK or CLI, can mark a single tab to close by itself:
