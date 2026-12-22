@@ -43,6 +43,7 @@ import {
   forgetSiteAnswers,
   forgetTabApprovals,
   isAskingBeforeNewSite,
+  releaseTabForNewSession,
   requireSite,
   requireTabList,
   setAskBeforeNewSite,
@@ -1559,15 +1560,20 @@ async function handleCommand(
 
   // Check the site that the tab shows now, see checkTabCommand
   if (targetTabId) {
-    await checkTabCommand({ tabId: targetTabId, method: msg.params.method, release: disconnectTab })
+    await checkTabCommand({ tabId: targetTabId, method: msg.params.method, release: disconnectTab, waitForRelease })
   }
   if (msg.params.method === 'Page.navigate') {
     await requireSite({ url: msg.params.params?.url, tabId: targetTabId })
   }
+  // These commands can read a site that no tab shows
   if (msg.params.method === 'Network.getCookies' && (await isAskingBeforeNewSite())) {
     for (const url of (msg.params.params as Protocol.Network.GetCookiesRequest | undefined)?.urls ?? []) {
       await requireSite({ url, tabId: targetTabId })
     }
+  }
+  if (msg.params.method === 'Network.loadNetworkResource') {
+    const { url } = msg.params.params as Protocol.Network.LoadNetworkResourceRequest
+    await requireSite({ url, tabId: targetTabId })
   }
 
   const debuggee = targetTabId ? { tabId: targetTabId } : undefined
@@ -1588,8 +1594,13 @@ async function handleCommand(
     await Promise.all(
       connectedTabIds.map(async (tabId) => {
         try {
-          // A new session connects: release tabs on sites that nobody allowed, before the relay shows them
-          await checkTabCommand({ tabId, method: 'Target.setAutoAttach', release: disconnectTab })
+          const { groupTitle, groupKey, groupColor } = store.getState().tabs.get(tabId) ?? {}
+          const released = await releaseTabForNewSession({
+            tabId,
+            release: disconnectTab,
+            reconnect: () => connectTab(tabId, { groupTitle, groupKey, groupColor }),
+          })
+          if (released) return
           await sendCommandWithTimeout({ tabId }, 'Target.setAutoAttach', params, 10000)
         } catch (error) {
           logger.debug('Failed to set auto-attach for tab:', tabId, error)
@@ -2464,6 +2475,18 @@ async function disconnectTab(tabId: number): Promise<void> {
 
   detachTab(tabId, true)
   // WS connection is maintained even with no tabs - maintainConnection handles it
+}
+
+/** Resolves when the tab is no longer connected. Returns null when it is not connected now. */
+function waitForRelease(tabId: number): Promise<void> | null {
+  if (!store.getState().tabs.has(tabId)) return null
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe(({ tabs }) => {
+      if (tabs.has(tabId)) return
+      unsubscribe()
+      resolve()
+    })
+  })
 }
 
 async function toggleExtensionForActiveTab(): Promise<{ isConnected: boolean; state: ExtensionState }> {

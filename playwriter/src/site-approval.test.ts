@@ -133,6 +133,46 @@ describe('site approval', () => {
     expect({ question, result: result.text }).toEqual({ question: 'Allow agents to use 127.0.0.1?', result: '[return value] 127.0.0.1' })
   }, 60000)
 
+  it('lets a second session connect while a question waits, then connects the tab again', async () => {
+    await forgetAnswers()
+    const first = await newSession()
+    const opening = execute({ sessionId: first, code: js`state.page = await context.newPage(); await state.page.goto('http://localhost:${sitePort}/start')` })
+    await answer('tab')
+    await opening
+    const running = execute({ sessionId: first, code: js`await state.page.click('#link'); await state.page.waitForURL('**/linked')`, timeout: 5000 })
+    await expect.poll(() => approvalPages().length, { timeout: 10000 }).toBe(1)
+    const second = await newSession()
+    const code = js`return context.pages().filter((page) => page.url().includes('linked')).length`
+    const start = Date.now()
+    const waiting = await execute({ sessionId: second, code })
+    expect(Date.now() - start).toBeLessThan(10000)
+    const question = await answer('chrome')
+    await running
+    // The tab belongs to the first session
+    await expect.poll(async () => (await execute({ sessionId: first, code })).text, { timeout: 10000 }).toBe('[return value] 1')
+    expect({ waiting: waiting.text, question }).toEqual({ waiting: '[return value] 0', question: 'Allow agents to use 127.0.0.1?' })
+  }, 60000)
+
+  it('asks before an agent loads a resource of another site', async () => {
+    await forgetAnswers()
+    const sessionId = await newSession()
+    const opening = execute({ sessionId, code: js`state.page = await context.newPage(); await state.page.goto('http://localhost:${sitePort}/start')` })
+    await answer('tab')
+    await opening
+    const running = execute({
+      sessionId,
+      code: js`
+        const cdp = await getCDPSession({ page: state.page })
+        const { frameTree } = await cdp.send('Page.getFrameTree')
+        const options = { disableCache: true, includeCredentials: true }
+        return await cdp.send('Network.loadNetworkResource', { frameId: frameTree.frame.id, url: 'http://127.0.0.1:${sitePort}/resource', options }).then(() => 'loaded', (error) => error.message)
+      `,
+    })
+    await answer('deny')
+    expect((await running).text).toContain('did not allow agents to use 127.0.0.1')
+    expect(loadedUrls).not.toContain('127.0.0.1/resource')
+  }, 60000)
+
   it('closing the window blocks the action, saves no answer, and an icon click shows the question', async () => {
     await forgetAnswers()
     const sessionId = await newSession()

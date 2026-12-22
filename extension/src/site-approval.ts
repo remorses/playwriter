@@ -190,6 +190,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 const deniedMessage = (target: string) =>
   `The user did not allow agents to use ${target}. Do not try again unless the user asks you to. ` +
   'The user can forget this answer in the Playwriter icon menu.'
+const dismissedMessage = (target: string) =>
+  `The user closed the question and did not allow agents to use ${target}. Do not try again unless the user asks you to.`
 const waitingMessage = (target: string) =>
   `Chrome is asking the user to allow agents to use ${target}. Tell the user to answer the Playwriter window, then try again.`
 
@@ -207,7 +209,8 @@ async function askForAction(question: SiteQuestion, target: string): Promise<App
 
 function requireAllowed(answer: ApprovalAnswer, target: string): void {
   if (answer === 'moved') throw new Error(`The tab closed or left ${target} before the user answered.`)
-  if (answer === 'deny' || answer === 'dismiss') throw new Error(deniedMessage(target))
+  if (answer === 'deny') throw new Error(deniedMessage(target))
+  if (answer === 'dismiss') throw new Error(dismissedMessage(target))
 }
 
 /**
@@ -237,6 +240,28 @@ export async function requireTabList(): Promise<void> {
   if (listTabsAllowed === 'once') listTabsAllowed = null
 }
 
+/**
+ * A new session connects: releases a tab on a site that the user did not allow, before the relay
+ * shows it. The setup commands of the new session would wait for the answer, and the connection
+ * would time out. If a question about the tab waits, the tab connects again after an approval.
+ */
+export async function releaseTabForNewSession(options: {
+  tabId: number
+  release: (tabId: number) => Promise<void>
+  reconnect: () => Promise<void>
+}): Promise<boolean> {
+  const { tabId, release, reconnect } = options
+  if (!(await isAskingBeforeNewSite())) return false
+  const site = getSite((await chrome.tabs.get(tabId).catch(() => undefined))?.url)
+  if (!site || getSiteDecision({ approvals, site, tabId }) === 'allow') return false
+  const question: SiteQuestion = { action: 'use', site, tabId }
+  void pendingAnswers.get(JSON.stringify(question))?.then((answer) => {
+    if (answer === 'tab' || answer === 'chrome') return reconnect()
+  })
+  await release(tabId)
+  return true
+}
+
 function isInUse(tabId: number | undefined): boolean {
   return tabId !== undefined && Date.now() - (lastActions.get(tabId) ?? 0) < IN_USE_MS
 }
@@ -252,8 +277,9 @@ export async function checkTabCommand(options: {
   tabId: number
   method: string
   release: (tabId: number) => Promise<void>
+  waitForRelease: (tabId: number) => Promise<void> | null
 }): Promise<void> {
-  const { tabId, method, release } = options
+  const { tabId, method, release, waitForRelease } = options
   if (!(await isAskingBeforeNewSite())) return
   const kind = getCommandKind(method)
   if (kind === 'free') return
@@ -277,8 +303,13 @@ export async function checkTabCommand(options: {
     )
   }
   // Setup commands wait for the answer, so the page works after an approval. Actions time out with a reason.
-  const answer = await (kind === 'setup' ? ask(question) : askForAction(question, site))
-  if (answer === 'deny' || answer === 'dismiss') return refuse(deniedMessage(site))
+  // A release ends the wait: Playwright sends some commands to all tabs and waits for every reply.
+  const released = waitForRelease(tabId)?.then(() => 'released' as const)
+  if (!released) throw new Error('Playwriter released this tab.')
+  const answer = await (kind === 'setup' ? Promise.race([ask(question), released]) : askForAction(question, site))
+  if (answer === 'released') throw new Error('Playwriter released this tab.')
+  if (answer === 'deny') return refuse(deniedMessage(site))
+  if (answer === 'dismiss') return refuse(dismissedMessage(site))
   // The tab can move to another site while the window is open
   return checkTabCommand(options)
 }
