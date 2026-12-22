@@ -12,21 +12,20 @@ const DESCRIPTIONS = {
 }
 
 function showQuestion(question: SiteQuestion): void {
-  const title = byId('title')
+  const name = document.createElement('strong')
+  name.id = 'site'
   if (question.action === 'listTabs') {
-    title.textContent = 'Allow agents to see all open tabs?'
+    name.textContent = 'all open tabs'
+    byId('title').append('Allow agents to see ', name)
     byId('tab').textContent = 'Allow once'
-    document.title = title.textContent
   } else {
     const site = question.site === LOCAL_FILES ? 'your local files' : question.site
-    const name = document.createElement('strong')
-    name.id = 'site'
     // Break long names after a dot, not inside a label
     name.append(...site.split('.').flatMap((label, index) => (index === 0 ? [label] : [document.createElement('wbr'), `.${label}`])))
-    title.append('Allow agents to use ', name)
+    byId('title').append('Allow agents to use ', name)
     byId('tab').textContent = 'Allow until this tab closes'
-    document.title = `Allow agents to use ${site}?`
   }
+  document.title = `${byId('title').textContent}?`
   byId('description').textContent = DESCRIPTIONS[question.action]
 }
 

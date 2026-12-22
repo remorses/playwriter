@@ -84,7 +84,7 @@ async function showQuestionWindow(question: SiteQuestion): Promise<ApprovalAnswe
     openQuestions.set(id, { question, answer: resolve })
   })
   // The page sets its height to fit its text
-  const size = { width: 340, height: 320 }
+  const size = { width: 340, height: 380 }
   const opener = await chrome.windows.getLastFocused().catch(() => undefined)
   const position =
     opener?.left === undefined || opener.top === undefined || opener.width === undefined
@@ -198,7 +198,7 @@ async function askForAction(question: SiteQuestion, target: string): Promise<App
 }
 
 function requireAllowed(answer: ApprovalAnswer, target: string): void {
-  if (answer === 'moved') throw new Error(`The tab closed before the user answered about ${target}.`)
+  if (answer === 'moved') throw new Error(`The tab closed or left ${target} before the user answered.`)
   if (answer === 'deny' || answer === 'dismiss') throw new Error(deniedMessage(target))
 }
 
