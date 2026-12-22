@@ -8,5 +8,5 @@
 - (agent) Tabs private to other live sessions are left out of the list, and close/attach on them is rejected.
 - (agent) Security: the extension already had `debugger` and `<all_urls>`, so no new Chrome permission. Refused over Remote control: a remote peer must not see every URL or take over logged-in tabs. ChatGPT's Chrome extension reads all tabs but asks per site; Claude in Chrome sees only its own group.
 - Old extensions reply `{id}` with no result; the relay throws "Update the extension".
-- Open: per-site approval (issue #134).
+- Per-site approval (issue #134): see `site-approval.md`.
 - Lives in: `playwriter/src/cdp-session.ts` (`listAllTabs`), `playwriter/src/cdp-relay.ts` (`Playwriter.listAllTabs`, `BROWSER_SESSION_PREFIX`), `extension/src/background.ts` (`listAllTabs`, `closeTab`, `attachTab`).

@@ -1,0 +1,9 @@
+# Ask before agents use a new site (issue #134)
+
+- Opt-in checkbox in the icon menu, off by default. Answers live in `chrome.storage.session`: they end when the tab or Chrome closes.
+- (agent) The question is a separate popup window, not `chrome.action.openPopup()`. The action popup closes when it loses the focus, so a click in another window would deny. It also needs a focused normal window. It cannot be tested in headless Chromium: `openPopup()` resolves, but no popup appears. Agents attach to web pages, never to this extension page, so they cannot answer.
+- (agent) The buttons work only after the window has had the focus for 500 ms, and no button has the focus by default. A click or key press that started in another window cannot answer. Escape or closing the window blocks the action and saves nothing.
+- (agent) Only an agent action asks. Measured: when a session connects or a popup opens, Playwright sends setup commands (`Page.enable`, `Runtime.enable`, `Page.getFrameTree`, ...) to every page. After a link click, it sends them to the iframes and the new document. A setup command asks only when an agent action reached the tab or its opener in the last 30 seconds. Else the tab is released without a question: advertising popups and tabs that the user moved to another site. Methods not in the setup list count as actions.
+- (agent) `Runtime.runIfWaitingForDebugger` and `Target.detachFromTarget` run on every site. Refusing them would freeze iframes that Playwright paused at start.
+- (agent) Not a sandbox. Events, init scripts and bindings that a client set up in a tab still work on the next site of the tab until the user answers or Playwriter releases the tab.
+- Lives in: `extension/src/site-approval.ts` (state, window, checks), `playwriter/src/site-approval.ts` (pure rules), `extension/src/approval.html`.
