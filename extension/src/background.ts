@@ -1536,9 +1536,7 @@ async function handleCommand(
     if (rejection) {
       throw new Error(rejection)
     }
-    if (asking && msg.params.method.startsWith('Storage.')) {
-      throw new Error(`${msg.params.method} is not allowed ${when}: it can change the data of any site.`)
-    }
+    if (asking && msg.params.method.startsWith('Storage.')) throw new Error(`${msg.params.method} is not allowed ${when}: it can change the data of any site.`)
   }
 
   if (msg.params.method === 'Target.createTarget' || msg.params.method === 'Page.navigate') {
@@ -1559,14 +1557,16 @@ async function handleCommand(
     await tabReattaches.get(targetTabId)
   }
 
-  // Check the site that the tab shows now, see checkTabCommand
-  if (targetTabId) {
+  // Check the site that the tab shows now, see checkTabCommand. Not for cookie commands that name their
+  // site: the relay sends them to any connected tab.
+  const namedUrls = getNamedUrls(msg.params.method, msg.params.params)
+  if (targetTabId && !(namedUrls.length > 0 && msg.params.method.includes('Cookie'))) {
     await checkTabCommand({ tabId: targetTabId, method: msg.params.method, release: disconnectTab, waitForRelease })
   }
   if (msg.params.method === 'Page.navigate') {
     await requireSite({ url: msg.params.params?.url, tabId: targetTabId })
   }
-  for (const url of getNamedUrls(msg.params.method, msg.params.params)) {
+  for (const url of namedUrls) {
     await requireSite({ url, tabId: targetTabId, action: 'data' })
   }
 

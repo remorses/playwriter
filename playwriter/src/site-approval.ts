@@ -47,7 +47,8 @@ export function getSiteDecision(options: { approvals: SiteApprovals; site: strin
 }
 
 // Measured: Playwright sends these to every page when a session connects or a popup opens, and to
-// iframes and new documents after a navigation. Agent actions, and methods not listed, ask the user.
+// iframes and new documents after a navigation. The relay sends Target.closeTarget when an idle session
+// ends. Agent actions, and methods not listed, ask the user.
 const SETUP_COMMANDS = new Set([
   'Emulation.setDeviceMetricsOverride',
   'Emulation.setEmulatedMedia',
@@ -67,13 +68,14 @@ const SETUP_COMMANDS = new Set([
   'Runtime.addBinding',
   'Runtime.enable',
   'Runtime.getIsolateId',
+  'Target.closeTarget',
   'Target.setAutoAttach',
 ])
 
-const FREE_COMMANDS = new Set(['IO.close', 'Page.stopScreenRecording', 'Runtime.runIfWaitingForDebugger', 'Target.closeTarget', 'Target.detachFromTarget'])
+const FREE_COMMANDS = new Set(['IO.close', 'Page.stopScreenRecording', 'Runtime.runIfWaitingForDebugger', 'Target.detachFromTarget'])
 
 /**
- * `free`: the command only resumes, detaches or closes something that the agent holds, so it runs on every
+ * `free`: the command only resumes, detaches or ends something that the agent holds, so it runs on every
  * site. Without it, an iframe that Playwright paused at start stays frozen for the user too.
  */
 export function getCommandKind(method: string): 'free' | 'setup' | 'action' {
