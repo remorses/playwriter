@@ -20,13 +20,13 @@ export type SiteQuestion = { action: 'open' | 'use' | 'data'; site: string; tabI
 
 export const LOCAL_FILES = 'local files'
 
-/** Returns the name to approve for a URL, or null when the URL has no site, for example about:blank. */
+/** Returns the name to approve for a URL, or null without a site (about:blank). Chrome gives cookies for ws: URLs too. */
 export function getSite(url: string | undefined): string | null {
   if (!url || !URL.canParse(url)) return null
   const { protocol, hostname, pathname } = new URL(url)
   if (protocol === 'file:') return LOCAL_FILES
   if (protocol === 'blob:' || protocol === 'view-source:') return getSite(pathname)
-  if (protocol !== 'http:' && protocol !== 'https:') return null
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(protocol)) return null
   return hostname.replace(/^www\./, '')
 }
 

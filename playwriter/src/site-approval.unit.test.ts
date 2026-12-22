@@ -34,7 +34,7 @@ describe('site approval', () => {
   test('finds each site that a command names, also when a cookie has a URL and a domain', () => {
     const cookies = [{ url: 'https://a.com/', domain: '.b.com' }, { domain: 'c.com' }]
     expect(getNamedUrls('Network.setCookies', { cookies }).map(getSite)).toEqual(['a.com', 'b.com', 'c.com'])
-    expect(getNamedUrls('Network.getCookies', { urls: ['https://d.com/'] })).toEqual(['https://d.com/'])
+    expect(getNamedUrls('Network.getCookies', { urls: ['wss://d.com/'] }).map(getSite)).toEqual(['d.com'])
     expect(getNamedUrls('Runtime.evaluate', { url: 'https://a.com/' })).toEqual([])
   })
 })

@@ -175,10 +175,11 @@ describe('site approval', () => {
     expect(loadedUrls).not.toContain('127.0.0.1/resource')
     const cookie = await execute({ sessionId, code: js`await context.addCookies([{ name: 'a', value: 'b', domain: '127.0.0.1', path: '/' }])` })
     expect(cookie.text).toContain('did not allow agents to use 127.0.0.1')
+    const readCode = js`await (await getCDPSession({ page: state.page })).send('Network.getCookies', { urls: ['ws://127.0.0.1/'] })`
+    expect((await execute({ sessionId, code: readCode })).text).toContain('did not allow agents to use 127.0.0.1')
     expect(await testCtx!.browserContext.cookies(`http://127.0.0.1:${sitePort}`)).toEqual([])
     const clearCode = js`await (await getCDPSession({ page: state.page })).send('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:${sitePort}' })`
-    const clear = await execute({ sessionId, code: clearCode })
-    expect(clear.text).toContain('Storage.clearDataForOrigin is not allowed while')
+    expect((await execute({ sessionId, code: clearCode })).text).toContain('Storage.clearDataForOrigin is not allowed while')
     // The user moves the tab to the denied site: the agent cannot close it
     const page = testCtx!.browserContext.pages().find((page) => page.url().endsWith('/start'))!
     await page.goto(`http://127.0.0.1:${sitePort}/bank`)

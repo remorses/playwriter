@@ -96,8 +96,8 @@ async function showQuestionWindow(question: SiteQuestion): Promise<ApprovalAnswe
   // The page sets its height to fit its text
   const size = { width: 340, height: 380 }
   const opener = await chrome.windows.getLastFocused().catch(() => undefined)
-  const { left = 0, top = 0, width } = opener ?? {}
-  const position = width ? { left: Math.round(left + (width - size.width) / 2), top: top + 80 } : {}
+  const { left, top, width } = opener ?? {}
+  const position = left !== undefined && top !== undefined && width ? { left: Math.round(left + (width - size.width) / 2), top: top + 80 } : {}
   try {
     const url = `${QUESTION_PAGE_PATH}#${id}`
     const created = await chrome.windows.create({ url, type: 'popup', focused: true, ...size, ...position })
