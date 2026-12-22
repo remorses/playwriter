@@ -59,6 +59,9 @@ export async function formatHtmlForPrompt({
     // Conditionally added: 'style', 'class'
   ]
 
+  // Dropping these when empty would join separate words or shift table columns
+  const layoutTags = ['br', 'td', 'th']
+
   if (keepStyles) {
     attributesToKeep.push('style', 'class')
   }
@@ -254,6 +257,10 @@ export async function formatHtmlForPrompt({
           return node
         }
 
+        if (layoutTags.includes(node.tag.toLowerCase())) {
+          return node
+        }
+
         // If no useful content in this subtree, remove it
         if (!hasUsefulContent(node)) {
           return null
@@ -326,7 +333,7 @@ export async function formatHtmlForPrompt({
     return (tree) => {
       const isEmptyElement = (node) => {
         if (typeof node === 'string') return false
-        if (!node.tag) return false
+        if (!node.tag || layoutTags.includes(node.tag.toLowerCase())) return false
         const hasAttrs = node.attrs && Object.keys(node.attrs).length > 0
         const hasContent =
           node.content && node.content.some((c) => (typeof c === 'string' ? c.trim().length > 0 : true))
