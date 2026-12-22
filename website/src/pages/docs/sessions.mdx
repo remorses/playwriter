@@ -165,6 +165,12 @@ await using page = await connection.browser.contexts()[0].newPage()
 await page.goto('https://example.com')
 ```
 
+**Production sites with your login.** Pass `patchright: true` when the script drives a production website where you are logged in with your own account: x.com, GitHub, marketplaces, shops, dashboards. It connects with [Patchright](#patchright) and the relay makes mouse, scroll and typing behave like a person. Leave it off for localhost, dev servers and the site you are building.
+
+```ts
+await using connection = await connectViaExtension({ tabGroup: 'shop', patchright: true })
+```
+
 `tabGroupColor` is typed as Chrome's tab group colors: `grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan`, `orange`. `await using` calls `close()` at scope end: it disconnects CDP and deletes the session. It needs Node 24+ (or a TypeScript 5.2+ / tsx build). Without `await using`, call `await connection.close()` in `finally`.
 
 **Close your own tabs.** `connection.close()` does not close any tab. Use `await using page` or call `page.close()` for every tab your script opens. Pass `closeTabsOnEnd: true` to make `close()` also close every tab this connection opened, plus popups they opened (never other sessions' tabs).

@@ -597,6 +597,19 @@ export async function deleteRelaySession({
   return { warning: result.warning }
 }
 
+/**
+ * Connects Playwright to the user's Chrome through the Playwriter extension: starts the relay if
+ * needed, creates a session and connects over CDP.
+ *
+ * Pass `patchright: true` when the script drives a production website where the user is logged in
+ * with their own account (x.com, GitHub, Google, marketplaces, shops, dashboards). Leave it off for
+ * localhost, dev servers, tunnels and the site the project itself builds.
+ *
+ * @example
+ * await using connection = await connectViaExtension({ tabGroup: 'shop', patchright: true })
+ * await using page = await connection.browser.contexts()[0].newPage()
+ * await page.goto('https://www.vinted.it/')
+ */
 export async function connectViaExtension({
   port = RELAY_PORT,
   selectBrowser,
@@ -635,9 +648,12 @@ export async function connectViaExtension({
   tabGroup?: string
   tabGroupColor?: TabGroupColor
   /**
-   * Connect with Patchright (@playwriter/patchright-core) instead of Playwright, with human-like mouse,
-   * scroll and typing on every page. page.evaluate still runs in the main world; pass
-   * `{ isolatedContext: true }` as third argument for Patchright's isolated world.
+   * Use for production websites where the user is logged in with their own account (x.com, GitHub,
+   * Google, marketplaces, shops, dashboards). Not for localhost, dev servers or the project's own site.
+   * Connects with Patchright (@playwriter/patchright-core) instead of Playwright, and the relay makes
+   * mouse, scroll and typing behave like a person on every page (slower actions).
+   * page.evaluate still runs in the main world; pass `{ isolatedContext: true }` as third argument
+   * for Patchright's isolated world.
    */
   patchright?: boolean
   logger?: { log: (...args: any[]) => void }

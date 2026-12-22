@@ -66,13 +66,13 @@ playwriter session update <sessionId> --patchright  # --patchright false switche
 
 Switching reconnects: tabs stay open, `state` is cleared, so get the page again with `context.pages().find(p => p.url().includes('...'))`. `page.evaluate` runs in the main world as usual. Pages can notice code that touches DOM methods or globals they hook; on bot-protected pages pass `{ isolatedContext: true }` for an isolated world that sees the DOM but not page globals: `page.evaluate(() => document.title, undefined, { isolatedContext: true })`. `page.on('console')` and `page.on('pageerror')` stay silent; use `getLatestLogs`, which turns on CDP Runtime for a few milliseconds to read buffered logs (pages could notice in that moment).
 
-Node programs and TypeScript SDKs use the `playwriter` package as a library. Do not POST `/cli/session/new` yourself. Docs: https://playwriter.dev/docs/sessions#node-api
+Node programs and TypeScript SDKs use the `playwriter` package as a library. Do not POST `/cli/session/new` yourself. Docs: https://playwriter.dev/docs/sessions#node-api. Same rule as `--patchright`: pass `patchright: true` when the script drives a production website with the user's login.
 
 ```ts
 import { connectViaExtension } from 'playwriter'
 
 // connection: disconnects and deletes the session at scope end, also on throw. It does NOT close tabs
-await using connection = await connectViaExtension({ tabGroup: 'docs' })
+await using connection = await connectViaExtension({ tabGroup: 'shop', patchright: true })
 // page: closes the tab this script opened
 await using page = await connection.browser.contexts()[0].newPage()
 await page.goto('https://example.com')

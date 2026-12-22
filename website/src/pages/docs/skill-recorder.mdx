@@ -287,7 +287,8 @@ For an SDK that other code imports (scripts, bots, cron jobs), ask for a
 import { connectViaExtension } from 'playwriter'
 
 export async function listProducts(): Promise<{ id: string; name: string }[]> {
-  await using connection = await connectViaExtension({ tabGroup: 'directory' })
+  // patchright: production site with the user's login
+  await using connection = await connectViaExtension({ tabGroup: 'directory', patchright: true })
   await using page = await connection.browser.contexts()[0].newPage() // closes its tab at scope end
   await page.goto('https://directory.example.com', { waitUntil: 'domcontentloaded' })
   return await page.evaluate(async () => {

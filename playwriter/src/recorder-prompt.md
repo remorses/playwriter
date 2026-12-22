@@ -335,7 +335,8 @@ export interface Product {
 export async function listProducts(): Promise<Product[]> {
   // throws a clear "install the Playwriter extension" error if Chrome is not connected.
   // `await using` disconnects and deletes the session at scope end, also on throw.
-  await using connection = await connectViaExtension({ tabGroup: 'directory' })
+  // patchright: true for production sites with the user's login (leave it off for localhost)
+  await using connection = await connectViaExtension({ tabGroup: 'directory', patchright: true })
   // the connection never closes tabs: `await using page` closes the tab this function opened.
   await using page = await connection.browser.contexts()[0].newPage()
   await page.goto('https://directory.example.com', { waitUntil: 'domcontentloaded' })
@@ -476,5 +477,5 @@ or compare locators, fix the root cause, keep working parts, re-validate.
 - No absolute filesystem paths in SKILL.md or helper scripts
 - Replay uses playwriter commands (inline `-e` or an imported helper script)
 - XHR skills use an in-page class SDK; fetch errors include status and body
-- Standalone `sdk.ts` uses `await using connection = await connectViaExtension()`
+- Standalone `sdk.ts` uses `await using connection = await connectViaExtension()`, with `patchright: true` for production sites with the user's login
 - The flow was validated end-to-end at least once
