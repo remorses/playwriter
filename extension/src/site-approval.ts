@@ -1,7 +1,10 @@
 // "Ask before agents use a new site" mode: settings, saved answers, the question window and the checks.
 // The rules are in playwriter/src/site-approval.ts.
 import {
+  filterAllowedCookies,
+  getAllowedSites,
   getCommandKind,
+  getNamedUrls,
   getSite,
   getSiteDecision,
   type SiteApprovals,
@@ -25,6 +28,13 @@ let listTabsOnce = false
 /** Sites allowed once for a tab that does not exist yet (Target.createTarget with a URL). */
 const newTabSites = new Set<string>()
 const lastActions = new Map<number, number>()
+/** The last check of a setup command, by tab id. */
+const setupChecks = new Map<number, Promise<void>>()
+/** The tab whose page opened each tab. Not tab.openerTabId: that is the active tab when a background tab opens one. */
+const openers = new Map<number, number>()
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId, sourceTabId }) => {
+  openers.set(tabId, sourceTabId)
+})
 
 // Every check waits for this, so a restarted service worker never runs a command too early.
 const loaded = Promise.all([chrome.storage.local.get(SETTING_KEY), chrome.storage.session.get(APPROVALS_KEY)]).then(
@@ -76,8 +86,22 @@ export async function forgetSiteAnswers(): Promise<void> {
   await saveApprovals()
 }
 
-async function getTabSite(tabId: number): Promise<string | null> {
-  return getSite((await chrome.tabs.get(tabId).catch(() => undefined))?.url)
+/**
+ * The sites that a tab shows. An iframe counts as part of the page that embeds it. A page without a
+ * site, such as about:blank, has no approval that covers its iframes, so each of them counts.
+ */
+async function getTabSites(tabId: number): Promise<string[]> {
+  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
+  const site = getSite(tab?.url)
+  if (site || !tab) return site ? [site] : []
+  const frames = (await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) ?? []
+  return [...new Set(frames.flatMap((frame) => getSite(frame.url) ?? []))]
+}
+
+/** The first site in the tab that the user did not allow. */
+async function getSiteToCheck(tabId: number): Promise<string | undefined> {
+  const sites = await getTabSites(tabId)
+  return sites.find((site) => getSiteDecision({ approvals, site, tabId }) !== 'allow')
 }
 
 // ---- Question window ----
@@ -123,7 +147,7 @@ function ask(question: SiteQuestion): Promise<ApprovalAnswer> {
         if (decision) return decision === 'allow' ? 'chrome' : 'deny'
       }
       // The tab can close or leave the site while another window is open
-      if (question.action === 'use' && question.tabId !== undefined && (await getTabSite(question.tabId)) !== question.site) return 'moved'
+      if (question.action === 'use' && question.tabId !== undefined && !(await getTabSites(question.tabId)).includes(question.site)) return 'moved'
       const result = await showQuestionWindow(question)
       await saveAnswer(question, result)
       return result
@@ -172,7 +196,11 @@ function endQuestionsForTab(tabId: number, url?: string): void {
     if (url === undefined || (question.action === 'use' && getSite(url) !== question.site)) answer('moved')
   }
 }
-chrome.tabs.onRemoved.addListener((tabId) => endQuestionsForTab(tabId))
+chrome.tabs.onRemoved.addListener((tabId) => {
+  openers.delete(tabId)
+  setupChecks.delete(tabId)
+  endQuestionsForTab(tabId)
+})
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url) endQuestionsForTab(tabId, change.url)
 })
@@ -259,8 +287,8 @@ export async function releaseTabForNewSession(options: {
 }): Promise<boolean> {
   const { tabId, release, reconnect } = options
   if (!(await isAskingBeforeNewSite())) return false
-  const site = await getTabSite(tabId)
-  if (!site || getSiteDecision({ approvals, site, tabId }) === 'allow') return false
+  const site = await getSiteToCheck(tabId)
+  if (!site) return false
   const question: SiteQuestion = { action: 'use', site, tabId }
   void pendingAnswers.get(JSON.stringify(question))?.then((answer) => {
     if (answer === 'tab' || answer === 'chrome') return reconnect()
@@ -269,8 +297,15 @@ export async function releaseTabForNewSession(options: {
   return true
 }
 
-function isInUse(tabId: number | undefined): boolean {
-  return tabId !== undefined && Date.now() - (lastActions.get(tabId) ?? 0) < IN_USE_MS
+/** An agent used the tab, or the tab that opened it, a moment ago. */
+function isInUse(tabId: number): boolean {
+  const opener = openers.get(tabId)
+  return [tabId, opener].some((id) => id !== undefined && Date.now() - (lastActions.get(id) ?? 0) < IN_USE_MS)
+}
+
+type TabReleaser = {
+  release: (tabId: number) => Promise<void>
+  waitForRelease: (tabId: number) => Promise<void> | null
 }
 
 /**
@@ -280,22 +315,47 @@ function isInUse(tabId: number | undefined): boolean {
  * nobody asked for the site, for example an advertising popup or a tab that the user moved to
  * another site, so `release` disconnects the tab without a question.
  */
-export async function checkTabCommand(options: {
-  tabId: number
-  method: string
-  release: (tabId: number) => Promise<void>
-  waitForRelease: (tabId: number) => Promise<void> | null
-}): Promise<void> {
-  const { tabId, method, release, waitForRelease } = options
+export async function checkTabCommand(options: TabReleaser & { tabId: number; method: string }): Promise<void> {
+  const { method, ...rest } = options
   if (!(await isAskingBeforeNewSite())) return
   const kind = getCommandKind(method)
   if (kind === 'free') return
-  if (kind === 'action') lastActions.set(tabId, Date.now())
-  const tab = await chrome.tabs.get(tabId).catch(() => undefined)
-  const site = getSite(tab?.url)
+  const { tabId } = options
+  if (kind === 'action') {
+    lastActions.set(tabId, Date.now())
+    return checkTab({ ...rest, kind })
+  }
+  // One at a time, so setup commands keep their order after the answer. Playwright misses the load
+  // event when Page.setLifecycleEventsEnabled overtakes Page.getFrameTree.
+  const previous = setupChecks.get(tabId) ?? Promise.resolve()
+  const check = previous.catch(() => {}).then(() => checkTab({ ...rest, kind }))
+  setupChecks.set(tabId, check)
+  return check
+}
+
+/**
+ * Checks a connected tab when its main frame goes to another site. Without this check, a tab that
+ * gets no command stays connected, and the agent receives the network events of the new site.
+ * `started` runs before the request, so an idle tab is released before the cookies are sent.
+ * `committed` also sees redirects, and asks when an agent uses the tab.
+ */
+export async function checkTabNavigation(
+  options: TabReleaser & { tabId: number; url: string; phase: 'started' | 'committed' },
+): Promise<void> {
+  const { url, phase, ...rest } = options
+  const { tabId, release } = rest
+  if (!(await isAskingBeforeNewSite())) return
+  if (phase === 'committed') return checkTab({ ...rest, kind: 'setup' })
+  const site = getSite(url)
+  if (!site || getSiteDecision({ approvals, site, tabId }) === 'allow') return
+  if (!isInUse(tabId)) await release(tabId)
+}
+
+async function checkTab(options: TabReleaser & { tabId: number; kind: 'setup' | 'action' }): Promise<void> {
+  const { tabId, kind, release, waitForRelease } = options
+  const site = await getSiteToCheck(tabId)
   if (!site) return
   const decision = getSiteDecision({ approvals, site, tabId })
-  if (decision === 'allow') return
   const refuse = async (message: string): Promise<never> => {
     await release(tabId)
     throw new Error(message)
@@ -303,7 +363,7 @@ export async function checkTabCommand(options: {
   if (decision === 'deny') return refuse(deniedMessage(site))
   const question: SiteQuestion = { action: 'use', site, tabId }
   const asked = pendingAnswers.has(JSON.stringify(question))
-  if (kind === 'setup' && !asked && !isInUse(tabId) && !isInUse(tab?.openerTabId)) {
+  if (kind === 'setup' && !asked && !isInUse(tabId)) {
     return refuse(
       `Playwriter released this tab: it shows ${site}, which the user did not allow yet. ` +
         `To use ${site}, open its URL with page.goto(), and Chrome asks the user.`,
@@ -318,5 +378,42 @@ export async function checkTabCommand(options: {
   if (answer === 'deny') return refuse(deniedMessage(site))
   if (answer === 'dismiss') return refuse(dismissedMessage(site))
   // The tab can move to another site while the window is open
-  return checkTabCommand(options)
+  return checkTab(options)
+}
+
+// ---- Data without a tab ----
+
+/** URLs of the responses that Fetch holds, by request id. */
+const pausedResponses = new Map<string, string>()
+
+/** Call this for every debugger event, before a client sees it. */
+export function trackPausedResponse(method: string, params: any): void {
+  if (method === 'Fetch.requestPaused' && params?.responseStatusCode !== undefined) pausedResponses.set(params.requestId, params.request.url)
+}
+
+/** Checks each site that a command names. */
+export async function requireNamedSites(options: { method: string; params: any; tabId?: number }): Promise<void> {
+  const { method, params, tabId } = options
+  for (const url of getNamedUrls({ method, params, pausedResponses })) {
+    // The relay picks the tab of a cookie command, so an approval in another tab counts too
+    const site = getSite(url)
+    if (site && isProfileCookieCommand(method, params) && getAllowedSites(approvals).includes(site)) continue
+    await requireSite({ url, tabId, action: 'data' })
+  }
+  if (/^Fetch\.(continue|fulfill|fail)/.test(method)) pausedResponses.delete(params?.requestId)
+}
+
+/**
+ * Cookie commands use the store of the whole profile, and the relay sends them to any connected tab.
+ * So the site of that tab does not matter when the command names its sites or reads all cookies.
+ */
+export function isProfileCookieCommand(method: string, params: any): boolean {
+  if (method === 'Network.getAllCookies') return true
+  return method.includes('Cookie') && getNamedUrls({ method, params, pausedResponses }).length > 0
+}
+
+/** Removes the cookies of sites that the user did not allow. */
+export async function filterCookies<T extends { domain: string }>(cookies: T[]): Promise<T[]> {
+  if (!(await isAskingBeforeNewSite())) return cookies
+  return filterAllowedCookies({ approvals, cookies })
 }

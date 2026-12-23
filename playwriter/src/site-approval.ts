@@ -20,7 +20,10 @@ export type SiteQuestion = { action: 'open' | 'use' | 'data'; site: string; tabI
 
 export const LOCAL_FILES = 'local files'
 
-/** Returns the name to approve for a URL, or null without a site (about:blank). Chrome gives cookies for ws: URLs too. */
+/**
+ * Returns the name to approve for a URL, or null without a site (about:blank). Chrome gives cookies for ws: URLs too.
+ * A name covers only itself and `www.`: an approval of google.com must not open mail.google.com.
+ */
 export function getSite(url: string | undefined): string | null {
   if (!url || !URL.canParse(url)) return null
   const { protocol, hostname, pathname } = new URL(url)
@@ -30,20 +33,28 @@ export function getSite(url: string | undefined): string | null {
   return hostname.replace(/^www\./, '')
 }
 
-/** An approved site covers its subdomains. A subdomain does not cover its parent. */
-function covers(approved: string, site: string): boolean {
-  return site === approved || site.endsWith(`.${approved}`)
-}
-
 export function getSiteDecision(options: { approvals: SiteApprovals; site: string; tabId?: number }): SiteDecision | null {
   const { approvals, site, tabId } = options
-  // First: an approval in one tab, such as an icon click, is newer or more specific than a denial
-  if (tabId !== undefined && approvals.tabs[tabId]?.some((approved) => covers(approved, site))) return 'allow'
-  // The longest name is the most specific decision
-  const match = Object.keys(approvals.sites)
-    .filter((name) => covers(name, site))
-    .sort((a, b) => b.length - a.length)[0]
-  return match === undefined ? null : approvals.sites[match]
+  // First: an approval in one tab, such as an icon click, is more specific than a denial for all tabs
+  if (tabId !== undefined && approvals.tabs[tabId]?.includes(site)) return 'allow'
+  return approvals.sites[site] ?? null
+}
+
+/** Sites allowed in one tab or in all tabs. For cookies, because all tabs share them. */
+export function getAllowedSites(approvals: SiteApprovals): string[] {
+  const sites = Object.keys(approvals.sites).filter((site) => approvals.sites[site] === 'allow')
+  return [...sites, ...Object.values(approvals.tabs).flat()]
+}
+
+/** Keeps the cookies that Chrome sends to an allowed site. */
+export function filterAllowedCookies<T extends { domain: string }>(options: { approvals: SiteApprovals; cookies: T[] }): T[] {
+  const { approvals, cookies } = options
+  const allowed = getAllowedSites(approvals)
+  return cookies.filter(({ domain }) => {
+    const host = domain.replace(/^\./, '')
+    // A domain that starts with a dot also covers the subdomains
+    return allowed.some((site) => site === getSite(`http://${host}`) || (domain.startsWith('.') && site.endsWith(`.${host}`)))
+  })
 }
 
 // Measured: Playwright sends these to every page when a session connects or a popup opens, and to
@@ -83,8 +94,18 @@ export function getCommandKind(method: string): 'free' | 'setup' | 'action' {
   return SETUP_COMMANDS.has(method) ? 'setup' : 'action'
 }
 
-/** URLs that a command reaches without a tab that shows them. A cookie domain also gives a URL. */
-export function getNamedUrls(method: string, params: any): string[] {
+/**
+ * URLs that a command reaches without a tab that shows them. A cookie domain also gives a URL.
+ * `pausedResponses` has the URL of each response that Fetch holds, by request id: the agent can read
+ * its body, or open it to page code with new headers, before the tab shows the site.
+ */
+export function getNamedUrls(options: { method: string; params: any; pausedResponses: ReadonlyMap<string, string> }): string[] {
+  const { method, params, pausedResponses } = options
+  if (method === 'Fetch.continueRequest') return params?.url ? [params.url] : []
+  if (/^Fetch\.(getResponseBody|takeResponseBodyAsStream)$/.test(method) || (method === 'Fetch.continueResponse' && params?.responseHeaders)) {
+    const url = pausedResponses.get(params?.requestId)
+    return url ? [url] : []
+  }
   if (!/^Network\.(getCookies|setCookies?|deleteCookies|loadNetworkResource)$/.test(method)) return []
   const named = [params, ...(params?.cookies ?? [])].flatMap((item) => [item?.url, item?.domain && `http://${item.domain.replace(/^\./, '')}`])
   return [...(params?.urls ?? []), ...named].filter(Boolean)

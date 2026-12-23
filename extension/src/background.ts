@@ -36,18 +36,22 @@ import {
 } from 'playwriter/src/protocol'
 import { handleGhostBrowserCommand, type GhostBrowserCommandParams } from 'playwriter/src/ghost-browser'
 import { RemoteTunnel } from './remote-tunnel'
-import { getNamedUrls } from 'playwriter/src/site-approval'
 import {
   approveSiteInTab,
   checkTabCommand,
+  checkTabNavigation,
+  filterCookies,
   focusQuestion,
   forgetSiteAnswers,
   forgetTabApprovals,
   isAskingBeforeNewSite,
+  isProfileCookieCommand,
   releaseTabForNewSession,
+  requireNamedSites,
   requireSite,
   requireTabList,
   setAskBeforeNewSite,
+  trackPausedResponse,
 } from './site-approval'
 import {
   canReattach,
@@ -1533,7 +1537,9 @@ async function handleCommand(
   if (remoteRuntime || asking) {
     const when = asking ? 'while "Ask before agents use a new site" is on' : undefined
     const rejection = getRemoteCdpCommandRejection(msg.params.method, when)
-    if (rejection) {
+    // This mode filters the cookies instead, see Network.getAllCookies below
+    const filtersCookies = !remoteRuntime && msg.params.method === 'Network.getAllCookies'
+    if (rejection && !filtersCookies) {
       throw new Error(rejection)
     }
     if (asking && msg.params.method.startsWith('Storage.')) throw new Error(`${msg.params.method} is not allowed ${when}: it can change the data of any site.`)
@@ -1557,17 +1563,15 @@ async function handleCommand(
     await tabReattaches.get(targetTabId)
   }
 
-  // Check the site that the tab shows now, see checkTabCommand. Not for cookie commands that name their
-  // site: the relay sends them to any connected tab.
-  const namedUrls = getNamedUrls(msg.params.method, msg.params.params)
-  if (targetTabId && !(namedUrls.length > 0 && msg.params.method.includes('Cookie'))) {
+  // Check the site that the tab shows now, see checkTabCommand.
+  if (targetTabId && !isProfileCookieCommand(msg.params.method, msg.params.params)) {
     await checkTabCommand({ tabId: targetTabId, method: msg.params.method, release: disconnectTab, waitForRelease })
   }
   if (msg.params.method === 'Page.navigate') {
     await requireSite({ url: msg.params.params?.url, tabId: targetTabId })
   }
-  for (const url of namedUrls) {
-    await requireSite({ url, tabId: targetTabId, action: 'data' })
+  if (asking) {
+    await requireNamedSites({ method: msg.params.method, params: msg.params.params, tabId: targetTabId })
   }
 
   const debuggee = targetTabId ? { tabId: targetTabId } : undefined
@@ -1704,6 +1708,11 @@ async function handleCommand(
   const result = timeout
     ? await sendCommandWithTimeout(debuggerSession, method, params, timeout)
     : await chrome.debugger.sendCommand(debuggerSession, method, params)
+  // Playwright reads all cookies for context.cookies(url) and page.request, then filters them itself
+  if (method === 'Network.getAllCookies') {
+    const { cookies } = result as Protocol.Network.GetAllCookiesResponse
+    return { cookies: await filterCookies(cookies) } satisfies Protocol.Network.GetAllCookiesResponse
+  }
   if (!isRootSession) {
     return result
   }
@@ -1730,6 +1739,7 @@ function onDebuggerEvent(source: chrome.debugger.DebuggerSession, method: string
   if (DROPPED_CDP_EVENTS.has(method)) {
     return
   }
+  trackPausedResponse(method, params)
 
   const tab = source.tabId ? store.getState().tabs.get(source.tabId) : undefined
   if (!tab) return
@@ -3730,6 +3740,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             const sourceTabId = popupSourceTabMap.get(tabId)
             const sourceTabInfo = sourceTabId === undefined ? undefined : tabs.get(sourceTabId)
             logger.debug('Tab added to managed group:', tabId, currentGroup.title, 'source:', sourceTabId)
+            // The user dragged the tab into the group: the same as an icon click. A tab that a page
+            // opened has a source, or joins the group without a groupId change.
+            if (changeInfo.groupId !== undefined && sourceTabId === undefined) {
+              await approveSiteInTab({ tabId, url: tab.url })
+            }
             await connectTab(tabId, {
               groupTitle: currentGroup.title,
               groupKey: sourceTabInfo?.groupKey,
@@ -4297,6 +4312,18 @@ chrome.webNavigation.onCommitted.addListener((details) => {
   logger.warn('Detaching tab that navigated to an extension page:', details.tabId)
   detachTab(details.tabId, true)
 })
+
+// "Ask before agents use a new site": check a connected tab when its main frame goes to another site.
+function checkNavigation(options: { details: { tabId: number; frameId: number; url: string }; phase: 'started' | 'committed' }): void {
+  const { details, phase } = options
+  const { tabId, frameId, url } = details
+  if (frameId !== 0 || store.getState().tabs.get(tabId)?.state !== 'connected') return
+  checkTabNavigation({ tabId, url, phase, release: disconnectTab, waitForRelease }).catch((error: Error) => {
+    logger.debug('Navigation to a site without an approval:', tabId, error.message)
+  })
+}
+chrome.webNavigation.onBeforeNavigate.addListener((details) => checkNavigation({ details, phase: 'started' }))
+chrome.webNavigation.onCommitted.addListener((details) => checkNavigation({ details, phase: 'committed' }))
 
 // Re-inject the toolbar after hard navigations in connected tabs.
 // The isolated script is destroyed on every full page load, so we re-run

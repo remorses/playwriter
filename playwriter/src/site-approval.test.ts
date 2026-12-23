@@ -17,8 +17,8 @@ describe('site approval', () => {
   const site = http.createServer((request, response) => {
     loadedUrls.push(`${request.headers.host?.split(':')[0]}${request.url}`)
     response.setHeader('content-type', 'text/html')
-    const frame = request.url === '/moved' ? `<iframe src="http://localhost:${sitePort}/frame"></iframe>` : ''
-    response.end(`${frame}<title>${request.headers.host?.split(':')[0]}</title><a id="link" href="http://127.0.0.1:${sitePort}/linked">link</a>`)
+    response.setHeader('set-cookie', 'visited=1')
+    response.end(`<title>${request.headers.host?.split(':')[0]}</title><a id="link" href="http://127.0.0.1:${sitePort}/linked">link</a>`)
   })
 
   const runInWorker = async (menuItemId: string) => {
@@ -107,15 +107,78 @@ describe('site approval', () => {
     const worker = await getExtensionServiceWorker(testCtx!.browserContext)
     await worker.evaluate(() => (globalThis as any).toggleExtensionForActiveTab())
     const sessions = [await newSession(), await newSession()]
-    for (const sessionId of sessions) await execute({ sessionId, code: js`return context.pages().length` })
+    const listen = js`
+      state.responses = []
+      context.on('response', (response) => state.responses.push(response.url()))
+      return context.pages().length
+    `
+    for (const sessionId of sessions) await execute({ sessionId, code: listen })
     await page.goto(`http://127.0.0.1:${sitePort}/moved`)
     await page.waitForTimeout(1000)
-    const result = await execute({ sessionId: sessions[0], code: js`return context.pages().map((page) => page.url()).filter((url) => url.includes('moved'))` })
+    const result = await execute({ sessionId: sessions[0], code: js`return [...state.responses, ...context.pages().map((page) => page.url())].filter((url) => url.includes('moved'))` })
     const state = await worker.evaluate(async () => {
       const [tab] = await chrome.tabs.query({ url: '*://127.0.0.1/moved' })
       return globalThis.getExtensionState().tabs.get(tab.id!)?.state ?? 'released'
     })
     expect({ result: result.text, windows: approvalPages().length, state }).toEqual({ result: '[return value] []', windows: 0, state: 'released' })
+  }, 60000)
+
+  it('approves the site of a tab that the user drags into the group', async () => {
+    const sessionId = await openAllowedTab()
+    const page = await testCtx!.browserContext.newPage()
+    await page.goto(`http://127.0.0.1:${sitePort}/dragged`)
+    const worker = await getExtensionServiceWorker(testCtx!.browserContext)
+    await worker.evaluate(async () => {
+      const [agentTab] = await chrome.tabs.query({ url: '*://localhost/start' })
+      const [draggedTab] = await chrome.tabs.query({ url: '*://127.0.0.1/dragged' })
+      await chrome.tabs.group({ groupId: agentTab.groupId, tabIds: [draggedTab.id!] })
+    })
+    const code = js`const page = context.pages().find((page) => page.url().includes('dragged')); return page ? await page.title() : 'missing'`
+    await expect.poll(async () => (await execute({ sessionId, code })).text, { timeout: 10000 }).toBe('[return value] 127.0.0.1')
+    expect(approvalPages()).toHaveLength(0)
+  }, 60000)
+
+  it('asks when an agent click opens a new site in another tab, and connects it after an approval', async () => {
+    const sessionId = await openAllowedTab()
+    const code = js`
+      const opened = state.page.waitForEvent('popup')
+      await state.page.evaluate(() => document.querySelector('#link').setAttribute('target', '_blank'))
+      await state.page.click('#link')
+      const popup = await opened
+      await popup.waitForURL('**/linked')
+      return await popup.title()
+    `
+    const running = execute({ sessionId, code })
+    expect(await answer('tab')).toBe('Allow agents to use 127.0.0.1?')
+    expect((await running).text).toContain('[return value] 127.0.0.1')
+  }, 60000)
+
+  it('asks before an agent reads a site through a blank tab', async () => {
+    await forgetAnswers()
+    const sessionId = await newSession()
+    const frame = execute({
+      sessionId,
+      code: js`
+        const page = await context.newPage()
+        await page.setContent('<iframe src="http://localhost:${sitePort}/frame"></iframe>')
+        return await page.frameLocator('iframe').locator('#link').textContent()
+      `,
+    })
+    expect(await answer('deny')).toBe('Allow agents to use localhost?')
+    expect((await frame).isError).toBe(true)
+    const paused = execute({
+      sessionId,
+      code: js`
+        const cdp = await getCDPSession({ page: await context.newPage() })
+        await cdp.send('Fetch.enable', { patterns: [{ requestStage: 'Response' }] })
+        const event = new Promise((resolve) => cdp.on('Fetch.requestPaused', resolve))
+        await cdp.send('Runtime.evaluate', { expression: 'location.href = "http://127.0.0.1:${sitePort}/paused"' })
+        const { requestId } = await event
+        return await cdp.send('Fetch.getResponseBody', { requestId }).then(() => 'read', (error) => error.message)
+      `,
+    })
+    expect(await answer('deny')).toBe('Allow agents to use 127.0.0.1?')
+    expect((await paused).text).toContain('did not allow agents to use 127.0.0.1')
   }, 60000)
 
   it('blocks a denied site and does not ask again', async () => {
@@ -177,7 +240,8 @@ describe('site approval', () => {
     expect(cookie.text).toContain('did not allow agents to use 127.0.0.1')
     const readCode = js`await (await getCDPSession({ page: state.page })).send('Network.getCookies', { urls: ['ws://127.0.0.1/'] })`
     expect((await execute({ sessionId, code: readCode })).text).toContain('did not allow agents to use 127.0.0.1')
-    expect(await testCtx!.browserContext.cookies(`http://127.0.0.1:${sitePort}`)).toEqual([])
+    const cookies = await testCtx!.browserContext.cookies(`http://127.0.0.1:${sitePort}`)
+    expect(cookies.filter((cookie) => cookie.name === 'a')).toEqual([])
     const clearCode = js`await (await getCDPSession({ page: state.page })).send('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:${sitePort}' })`
     expect((await execute({ sessionId, code: clearCode })).text).toContain('Storage.clearDataForOrigin is not allowed while')
     // The user moves the tab to the denied site: the agent cannot close it
@@ -207,18 +271,20 @@ describe('site approval', () => {
     })
   }, 60000)
 
-  it('rejects whole-profile commands and Ghost Browser APIs with the reason', async () => {
-    const sessionId = await newSession()
+  it('returns only the cookies of allowed sites, and rejects Ghost Browser APIs with the reason', async () => {
+    const sessionId = await openAllowedTab()
+    await testCtx!.browserContext.addCookies([{ name: 'private', value: '1', domain: '127.0.0.1', path: '/' }])
     const result = await execute({
       sessionId,
       code: js`
-        const cookies = await context.cookies().catch((error) => error.message)
+        const cookies = (await context.cookies()).map((cookie) => cookie.domain + ' ' + cookie.name)
+        const status = (await state.page.request.get('http://localhost:${sitePort}/start')).status()
         const ghost = await chrome.ghostPublicAPI.openTab('http://localhost/').catch((error) => error.message)
-        return [cookies, ghost]
+        return JSON.stringify([cookies, status, ghost])
       `,
     })
-    expect(result.text).toContain('Network.getAllCookies is not allowed while "Ask before agents use a new site" is on')
-    expect(result.text).toContain('Ghost Browser APIs are not available while "Ask before agents use a new site" is on')
+    expect(result.text).toContain('[["localhost visited"],200,')
+    expect(result.text).toContain('Ghost Browser APIs are not available while')
   }, 60000)
 
   it('asks before an agent lists all tabs, and lets it retry after a late answer', async () => {
