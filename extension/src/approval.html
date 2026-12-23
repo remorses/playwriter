@@ -17,13 +17,13 @@
       * {
         margin: 0;
         box-sizing: border-box;
+        outline: 0;
       }
       body {
         padding: 16px 20px 14px;
         font: 13px/1.4 system-ui, sans-serif;
         color: var(--text);
         background: var(--background);
-        overflow: hidden;
       }
       header {
         display: flex;
@@ -63,7 +63,6 @@
       }
       button:hover:enabled {
         filter: brightness(0.94);
-        cursor: pointer;
       }
       button:focus-visible {
         outline: 2px solid var(--focus);
@@ -78,7 +77,7 @@
     </style>
   </head>
   <body>
-    <main role="alertdialog" aria-labelledby="title" aria-describedby="description">
+    <main tabindex="-1" role="alertdialog" aria-labelledby="title" aria-describedby="description">
       <header><img src="/icons/icon-green-128.png" width="20" height="20" alt="" />Playwriter</header>
       <h1 id="title"></h1>
       <p id="description"></p>

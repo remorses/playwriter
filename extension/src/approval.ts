@@ -47,6 +47,7 @@ const question: SiteQuestion | undefined = await chrome.runtime.sendMessage({ ac
 if (!question) window.close()
 else {
   showQuestion(question)
+  document.querySelector('main')!.focus()
   // Fit the window to the text, so it never scrolls
   const extra = Math.ceil(document.body.getBoundingClientRect().height) - innerHeight
   void chrome.windows.getCurrent().then(({ id, height }) => {
