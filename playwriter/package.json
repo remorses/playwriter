@@ -42,8 +42,8 @@
     "vitest": "^4.1.11"
   },
   "dependencies": {
-    "@hono/node-server": "^1.19.17",
-    "@hono/node-ws": "^1.3.1",
+    "@hono/node-server": "^2.1.6",
+    "@hono/node-ws": "^1.3.2",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@playwriter/patchright-core": "workspace:^",
     "@strada.sh/sdk": "^0.10.0",
