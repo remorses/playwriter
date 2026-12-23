@@ -13,7 +13,7 @@
 - (agent) The opener of a tab comes from `webNavigation.onCreatedNavigationTarget`. `tab.openerTabId` is the active tab when a background tab opens one, so popups of an agent click were released without a question.
 - (agent) A drag into the Playwriter group approves the site of the tab, like an icon click. A tab that a page opened does not count as a drag.
 - (agent) "Allow until Chrome closes" is the first button. Agents open a new tab for most tasks, so an answer for one tab asks again often.
-- (agent) `Network` commands that name a URL or a cookie domain ask for that site. `Storage` commands are rejected: `Storage.clearDataForOrigin` can erase any site.
+- (agent) Cookie commands ask for each site that they name. Commands that can reach any site are rejected: `Storage` commands, `Network.loadNetworkResource` (it follows redirects) and `Target.sendMessageToTarget` (it carries any other command).
 - (agent) When a new session connects, tabs on sites that the user did not allow are released before the relay shows them. Else the setup commands of the new session wait for the answer and the connection times out. A tab with a waiting question connects again after an approval.
 - (agent) An iframe counts as part of the page that embeds it. A question for each embedded site would ask on almost every page (advertising, payment, video).
 - (agent) Not a sandbox. Events, init scripts and bindings that a client set up in a tab still work on the next site of the tab until the user answers or Playwriter releases the tab.

@@ -37,6 +37,7 @@ describe('site approval', () => {
       getNamedUrls({ method, params, pausedUrl: 'https://e.com/' }).map(getSite)
     expect(sites('Network.setCookies', { cookies })).toEqual(['a.com', 'b.com', 'c.com'])
     expect(sites('Network.getCookies', { urls: ['wss://d.com/'] })).toEqual(['d.com'])
+    expect(sites('Network.getCookies', { url: 'https://a.com/' })).toEqual([])
     expect(sites('Runtime.evaluate', { url: 'https://a.com/' })).toEqual([])
     expect(sites('Fetch.getResponseBody', { requestId: '1' })).toEqual(['e.com'])
     expect(sites('Fetch.continueResponse', { requestId: '1' })).toEqual([])

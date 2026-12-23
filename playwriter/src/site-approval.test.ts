@@ -257,28 +257,19 @@ describe('site approval', () => {
     expect({ waiting: waiting.text, question }).toEqual({ waiting: '[return value] 0', question: 'Allow agents to use 127.0.0.1?' })
   }, 60000)
 
-  it('asks before an agent uses a resource or a cookie of another site without a tab', async () => {
+  it('asks before an agent uses a cookie of another site, and rejects commands that can reach any site', async () => {
     const sessionId = await openAllowedTab()
-    const running = execute({
-      sessionId,
-      code: js`
-        const cdp = await getCDPSession({ page: state.page })
-        const { frameTree } = await cdp.send('Page.getFrameTree')
-        const options = { disableCache: true, includeCredentials: true }
-        return await cdp.send('Network.loadNetworkResource', { frameId: frameTree.frame.id, url: 'http://127.0.0.1:${sitePort}/resource', options }).then(() => 'loaded', (error) => error.message)
-      `,
-    })
+    const adding = execute({ sessionId, code: js`await context.addCookies([{ name: 'a', value: 'b', domain: '127.0.0.1', path: '/' }])` })
     await answer('deny')
-    expect((await running).text).toContain('did not allow agents to use 127.0.0.1')
-    expect(loadedUrls).not.toContain('127.0.0.1/resource')
-    const cookie = await execute({ sessionId, code: js`await context.addCookies([{ name: 'a', value: 'b', domain: '127.0.0.1', path: '/' }])` })
-    expect(cookie.text).toContain('did not allow agents to use 127.0.0.1')
+    expect((await adding).text).toContain('did not allow agents to use 127.0.0.1')
     const readCode = js`await (await getCDPSession({ page: state.page })).send('Network.getCookies', { urls: ['ws://127.0.0.1/'] })`
     expect((await execute({ sessionId, code: readCode })).text).toContain('did not allow agents to use 127.0.0.1')
     const cookies = await testCtx!.browserContext.cookies(`http://127.0.0.1:${sitePort}`)
     expect(cookies.filter((cookie) => cookie.name === 'a')).toEqual([])
-    const clearCode = js`await (await getCDPSession({ page: state.page })).send('Storage.clearDataForOrigin', { origin: 'http://127.0.0.1:${sitePort}' })`
-    expect((await execute({ sessionId, code: clearCode })).text).toContain('Storage.clearDataForOrigin is not allowed while')
+    for (const method of ['Storage.clearDataForOrigin', 'Network.loadNetworkResource', 'Target.sendMessageToTarget']) {
+      const code = `await (await getCDPSession({ page: state.page })).send('${method}', {})`
+      expect((await execute({ sessionId, code })).text).toContain(`${method} is not allowed while`)
+    }
     // The user moves the tab to the denied site: the agent cannot close it
     const page = testCtx!.browserContext.pages().find((page) => page.url().endsWith('/start'))!
     await page.goto(`http://127.0.0.1:${sitePort}/bank`)

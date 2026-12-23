@@ -1544,7 +1544,10 @@ async function handleCommand(
     if (rejection && !filtersCookies) {
       throw new Error(rejection)
     }
-    if (asking && msg.params.method.startsWith('Storage.')) throw new Error(`${msg.params.method} is not allowed ${when}: it can change the data of any site.`)
+    // Storage changes the data of any site, loadNetworkResource follows redirects, the others carry any command
+    if (asking && /^(Storage\.|Network\.loadNetworkResource|Target\.(sendMessageToTarget|exposeDevToolsProtocol))/.test(msg.params.method)) {
+      throw new Error(`${msg.params.method} is not allowed ${when}: it can reach any site.`)
+    }
   }
 
   if (msg.params.method === 'Target.createTarget' || msg.params.method === 'Page.navigate') {

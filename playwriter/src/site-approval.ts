@@ -110,7 +110,8 @@ export function usesPausedRequest(method: string, params: any): boolean {
 export function getNamedUrls(options: { method: string; params: any; pausedUrl?: string }): string[] {
   const { method, params, pausedUrl } = options
   if (usesPausedRequest(method, params)) return [pausedUrl, params.url].filter(Boolean)
-  if (!/^Network\.(getCookies|setCookies?|deleteCookies|loadNetworkResource)$/.test(method)) return []
-  const named = [params, ...(params?.cookies ?? [])].flatMap((item) => [item?.url, item?.domain && `http://${item.domain.replace(/^\./, '')}`])
-  return [...(params?.urls ?? []), ...named].filter(Boolean)
+  // Chrome ignores `url` in getCookies
+  if (method === 'Network.getCookies') return params?.urls ?? []
+  if (!/^Network\.(setCookies?|deleteCookies)$/.test(method)) return []
+  return [params, ...(params?.cookies ?? [])].flatMap((item) => [item?.url, item?.domain && `http://${item.domain.replace(/^\./, '')}`]).filter(Boolean)
 }
