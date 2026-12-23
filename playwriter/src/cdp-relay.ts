@@ -37,6 +37,7 @@ import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { VERSION, EXTENSION_IDS } from './utils.js'
 import { focusHandoff, focusPageHtml } from './handoff.js'
+import { parseExtensionLog } from './log-privacy.js'
 import { createCdpLogger, type CdpLogEntry, type CdpLogger } from './cdp-log.js'
 import { appendSessionToWsUrl } from './chrome-discovery.js'
 import * as relayState from './relay-state.js'
@@ -73,7 +74,7 @@ function writeSessionCounter({
 }: {
   filePath: string | undefined
   next: number
-  logger?: { error(...args: any[]): void }
+  logger?: { error(message: string, ...data: unknown[]): void }
 }): void {
   if (!filePath) {
     return
@@ -194,7 +195,7 @@ export async function startPlayWriterCDPRelayServer({
   port?: number
   host?: string
   token?: string
-  logger?: { log(...args: any[]): void; error(...args: any[]): void }
+  logger?: { log(message: string, ...data: unknown[]): void; error(message: string, ...data: unknown[]): void }
   cdpLogger?: CdpLogger
   /** Where the next session id is saved, so ids are never reused across relay restarts. Omit to start at 1 */
   sessionCounterFile?: string
@@ -378,14 +379,14 @@ export async function startPlayWriterCDPRelayServer({
 
     if (direction === 'from-playwright') {
       const clientLabel = clientId ? pc.blue(`[${clientId}]`) : ''
-      logger?.log(pc.cyan('← Playwright'), clientLabel + ':', method + detailsStr)
+      logger?.log(`${pc.cyan('← Playwright')} ${clientLabel}: ${method}${detailsStr}`)
     } else if (direction === 'from-extension') {
-      logger?.log(pc.yellow('← Extension:'), method + detailsStr)
+      logger?.log(`${pc.yellow('← Extension:')} ${method}${detailsStr}`)
     } else if (direction === 'to-playwright') {
       const color = source === 'server' ? pc.magenta : pc.green
       const sourceLabel = source === 'server' ? pc.gray(' (server-generated)') : ''
       const clientLabel = clientId ? pc.blue(`[${clientId}]`) : pc.blue('[ALL]')
-      logger?.log(color('→ Playwright'), clientLabel + ':', method + detailsStr + sourceLabel)
+      logger?.log(`${color('→ Playwright')} ${clientLabel}: ${method}${detailsStr}${sourceLabel}`)
     }
   }
 
@@ -434,7 +435,7 @@ export async function startPlayWriterCDPRelayServer({
         client.ws.send(messageStr)
       } catch (e) {
         // WebSocket might be closing/closed - this is expected during disconnect
-        logger?.log(pc.gray(`[Relay] Skipped sending to closing client ${client.id}: ${(e as Error).message}`))
+        logger?.log(pc.gray(`[Relay] Skipped sending to closing client ${client.id}:`), e)
       }
     }
 
@@ -853,8 +854,7 @@ export async function startPlayWriterCDPRelayServer({
             },
           })
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          logger?.log(pc.yellow(`[Server] Failed to apply Page.setDownloadBehavior to ${targetSessionId}: ${message}`))
+          logger?.log(pc.yellow(`[Server] Failed to apply Page.setDownloadBehavior to ${targetSessionId}:`), error)
         }
       }),
     )
@@ -920,7 +920,7 @@ export async function startPlayWriterCDPRelayServer({
         send('Page.stopScreenRecording', {})
           .then(() => send('IO.close', { handle: stream }))
           .catch((error) => {
-            logger?.log(pc.yellow(`[Server] Failed to stop native recording for ${sessionId}: ${String(error)}`))
+            logger?.log(pc.yellow(`[Server] Failed to stop native recording for ${sessionId}:`), error)
           })
       })
   }
@@ -932,7 +932,7 @@ export async function startPlayWriterCDPRelayServer({
       })
       .forEach(({ extensionId, sessionId }) => {
         applyScreencast({ extensionId, sessionId }).catch((error) => {
-          logger?.log(pc.yellow(`[Server] Failed to update screencast for ${sessionId}: ${String(error)}`))
+          logger?.log(pc.yellow(`[Server] Failed to update screencast for ${sessionId}:`), error)
         })
       })
   }
@@ -1430,7 +1430,7 @@ export async function startPlayWriterCDPRelayServer({
           },
         })
         .catch((error) => {
-          logger?.log(pc.yellow(`[HumanInput] ${method} pacing failed: ${String(error)}`))
+          logger?.log(pc.yellow(`[HumanInput] ${method} pacing failed:`), error)
         })
     }
 
@@ -1489,7 +1489,7 @@ export async function startPlayWriterCDPRelayServer({
       method: 'forwardCDPCommand',
       params: { sessionId: tabSessionId, method: 'Emulation.setFocusEmulationEnabled', params: { enabled: enabled || (persistentFocus.get(key)?.size ?? 0) > 0 } },
     })).catch((error) => {
-      logger?.log(pc.yellow(`[Focus] setFocusEmulationEnabled ${enabled} failed: ${String(error)}`))
+      logger?.log(pc.yellow(`[Focus] setFocusEmulationEnabled ${enabled} failed:`), error)
     })
     focusUpdates.set(key, update)
     await update
@@ -2087,12 +2087,12 @@ export async function startPlayWriterCDPRelayServer({
                 if (!target.targetInfo.url) {
                   logger?.error(
                     pc.red('[Server] WARNING: Target.attachedToTarget sent with empty URL!'),
-                    JSON.stringify(attachedPayload),
+                    attachedPayload,
                   )
                 }
                 logger?.log(
                   pc.magenta('[Server] Target.attachedToTarget full payload:'),
-                  JSON.stringify(attachedPayload),
+                  attachedPayload,
                 )
                 sendToPlaywright({
                   message: attachedPayload,
@@ -2123,12 +2123,12 @@ export async function startPlayWriterCDPRelayServer({
                 if (!target.targetInfo.url) {
                   logger?.error(
                     pc.red('[Server] WARNING: Target.targetCreated sent with empty URL!'),
-                    JSON.stringify(targetCreatedPayload),
+                    targetCreatedPayload,
                   )
                 }
                 logger?.log(
                   pc.magenta('[Server] Target.targetCreated full payload:'),
-                  JSON.stringify(targetCreatedPayload),
+                  targetCreatedPayload,
                 )
                 sendToPlaywright({
                   message: targetCreatedPayload,
@@ -2162,12 +2162,12 @@ export async function startPlayWriterCDPRelayServer({
                   if (!target.targetInfo.url) {
                     logger?.error(
                       pc.red('[Server] WARNING: Target.attachedToTarget (from attachToTarget) sent with empty URL!'),
-                      JSON.stringify(attachedPayload),
+                      attachedPayload,
                     )
                   }
                   logger?.log(
                     pc.magenta('[Server] Target.attachedToTarget (from attachToTarget) payload:'),
-                    JSON.stringify(attachedPayload),
+                    attachedPayload,
                   )
                   sendToPlaywright({
                     message: attachedPayload,
@@ -2182,7 +2182,7 @@ export async function startPlayWriterCDPRelayServer({
             sendToPlaywright({ message: response, clientId })
             emitter.emit('cdp:response', { clientId, response, command: message })
           } catch (e) {
-            logger?.error('Error handling CDP command:', method, params, e)
+            logger?.error(`Error handling CDP command: ${method}`, params, e)
             const errorResponse: CDPResponseBase = {
               id,
               sessionId,
@@ -2436,7 +2436,7 @@ export async function startPlayWriterCDPRelayServer({
             })() as relayState.ExtensionPendingRequest | null
 
             if (!pending) {
-              logger?.log('Unexpected response with id:', message.id)
+              logger?.log(`Unexpected response with id: ${message.id}`)
               return
             }
 
@@ -2449,10 +2449,9 @@ export async function startPlayWriterCDPRelayServer({
             // Keep-alive response, nothing to do
           } else if (message.method === 'log') {
             const { level, args } = message.params
-            const logFn = (logger as Record<string, unknown>)?.[level] as ((...args: unknown[]) => void) | undefined
-            const logFunc = logFn || logger?.log
-            const prefix = pc.yellow(`[Extension] [${level.toUpperCase()}]`)
-            logFunc?.(prefix, ...args)
+            const { message: text, data } = parseExtensionLog(args)
+            const logFn = level === 'error' ? logger?.error : logger?.log
+            logFn?.(`${pc.yellow(`[Extension] [${level.toUpperCase()}]`)} ${text}`, ...data)
           } else {
             const extensionEvent = message
 
@@ -2556,14 +2555,14 @@ export async function startPlayWriterCDPRelayServer({
                       source: 'server',
                     },
                   }).catch((error) => {
-                    const msg = error instanceof Error ? error.message : String(error)
-                    logger?.log(pc.yellow('[Server] Failed to resume restricted target:'), msg)
+                    logger?.log(pc.yellow('[Server] Failed to resume restricted target:'), error)
                   })
                 }
                 logger?.log(
                   pc.gray(
-                    `[Server] Ignoring restricted target: ${targetParams.targetInfo.type} (${targetParams.targetInfo.url})`,
+                    `[Server] Ignoring restricted target: ${targetParams.targetInfo.type}`,
                   ),
+                  targetParams.targetInfo.url,
                 )
                 return
               }
@@ -2571,12 +2570,12 @@ export async function startPlayWriterCDPRelayServer({
               if (!targetParams.targetInfo.url) {
                 logger?.error(
                   pc.red('[Extension] WARNING: Target.attachedToTarget received with empty URL!'),
-                  JSON.stringify({ method, params: targetParams, sessionId }),
+                  { method, params: targetParams, sessionId },
                 )
               }
               logger?.log(
                 pc.yellow('[Extension] Target.attachedToTarget full payload:'),
-                JSON.stringify({ method, params: targetParams, sessionId }),
+                { method, params: targetParams, sessionId },
               )
 
               // Check if we already sent this target to clients (e.g., from Target.setAutoAttach response)
@@ -2650,7 +2649,7 @@ export async function startPlayWriterCDPRelayServer({
               )
             } else if (method === 'Target.targetCrashed') {
               const crashParams = params!
-              logger?.log(pc.red('[Server] Target crashed, removing:'), crashParams.targetId)
+              logger?.log(pc.red(`[Server] Target crashed, removing: ${crashParams.targetId}`))
               const crashedSessions = Array.from(
                 store.getState().extensions.get(connectionId)?.connectedTargets.values() ?? [],
               )
@@ -3247,8 +3246,8 @@ export async function startPlayWriterCDPRelayServer({
       const level = typeof body?.level === 'string' ? body.level : 'log'
       const args = Array.isArray(body?.args) ? body.args : []
       const logFn = level === 'error' ? logger?.error : logger?.log
-      const prefix = pc.red(`[MCP] [${level.toUpperCase()}]`)
-      logFn?.(prefix, ...args)
+      const [text, ...data] = args
+      logFn?.(`${pc.red(`[MCP] [${level.toUpperCase()}]`)} ${text}`, ...data)
       return c.json({ ok: true })
     } catch {
       return c.json({ ok: false }, 400)
@@ -3798,7 +3797,7 @@ export async function startPlayWriterCDPRelayServer({
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         warning = `Extension could not update the tab group (update the Playwriter extension?): ${message}. New tabs will still use the new group settings.`
-        logger?.log(pc.yellow(`[session ${sessionId}] ${warning}`))
+        logger?.log(pc.yellow(`[session ${sessionId}] Extension could not update the tab group:`), error)
       }
 
       return c.json({
@@ -4320,10 +4319,10 @@ export async function startPlayWriterCDPRelayServer({
   const extensionEndpoint = `${wsHost}/extension`
 
   logger?.log('CDP relay server started')
-  logger?.log('Host:', host)
-  logger?.log('Port:', port)
-  logger?.log('Extension endpoint:', extensionEndpoint)
-  logger?.log('CDP endpoint:', cdpEndpoint)
+  logger?.log(`Host: ${host}`)
+  logger?.log(`Port: ${port}`)
+  logger?.log(`Extension endpoint: ${extensionEndpoint}`)
+  logger?.log(`CDP endpoint: ${cdpEndpoint}`)
 
   return relayServer
 }

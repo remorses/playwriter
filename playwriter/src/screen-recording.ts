@@ -72,8 +72,8 @@ const FFMPEG_FINISH_TIMEOUT_MS = 60_000
 const MS_PER_SECOND = 1000
 
 interface Logger {
-  log(...args: unknown[]): void
-  error(...args: unknown[]): void
+  log(message: string, ...data: unknown[]): void
+  error(message: string, ...data: unknown[]): void
 }
 
 // ============================================================================

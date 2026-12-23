@@ -15,7 +15,7 @@ Buffer.prototype[util.inspect.custom] = function () {
 }
 import { killPortProcess } from './kill-port.js'
 import { canEmitKittyGraphics, emitKittyImage } from './kitty-graphics.js'
-import { VERSION, LOG_FILE_PATH, LOG_CDP_FILE_PATH, parseRelayHost } from './utils.js'
+import { VERSION, LOG_FILE_PATH, LOG_CDP_FILE_PATH, LOG_HINT, LOG_MODE, parseRelayHost } from './utils.js'
 import { TAB_GROUP_ALL_COLORS, normalizeTabGroupColor } from './protocol.js'
 import {
   ensureRelayServer,
@@ -105,7 +105,7 @@ cli
         }
 
         console.log('Browser started, but the extension has not connected yet.')
-        console.log(`Check logs at: ${LOG_FILE_PATH}`)
+        console.log(LOG_HINT)
       } catch (error: any) {
         console.error(`Error: ${error.message}`)
         process.exit(1)
@@ -285,8 +285,8 @@ async function executeCode(options: {
   } catch (error: any) {
     if (error.cause?.code === 'ECONNREFUSED') {
       console.error('Error: Cannot connect to relay server.')
-      console.error('The Playwriter relay server should start automatically. Check logs at:')
-      console.error(`  ${LOG_FILE_PATH}`)
+      console.error('The Playwriter relay server should start automatically.')
+      console.error(LOG_HINT)
     } else {
       console.error(`Error: ${error.message}`)
     }
@@ -1078,8 +1078,8 @@ cli
     console.log(`  Host: ${options.host}`)
     console.log(`  Port: ${RELAY_PORT}`)
     console.log(`  Token: ${token ? '(configured)' : '(none)'}`)
-    console.log(`  Logs: ${logger.logFilePath}`)
-    console.log(`  CDP Logs: ${LOG_CDP_FILE_PATH}`)
+    console.log(`  Logs: ${LOG_MODE === 'off' ? 'off' : logger.logFilePath}`)
+    console.log(`  CDP Logs: ${LOG_MODE === 'off' ? 'off' : LOG_CDP_FILE_PATH}`)
     console.log('')
     console.log(`CDP endpoint: http://${options.host}:${RELAY_PORT}${token ? '?token=<token>' : ''}`)
     console.log('')
@@ -1399,6 +1399,9 @@ cli
   })
 
 cli.command('logfile', 'Print the path to the relay server log file').action(() => {
+  if (LOG_MODE === 'off') {
+    console.error('PLAYWRITER_LOG=off: new relays write no logs. These files can remain from earlier runs.')
+  }
   console.log(`relay: ${LOG_FILE_PATH}`)
   console.log(`relay (previous run): ${LOG_FILE_PATH}.1`)
   console.log(`cdp: ${LOG_CDP_FILE_PATH}`)

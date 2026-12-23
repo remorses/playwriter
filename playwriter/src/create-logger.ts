@@ -1,11 +1,18 @@
 import fs from 'node:fs'
-import util from 'node:util'
 import stripAnsi from 'strip-ansi'
-import { LOG_FILE_PATH, PRIVATE_FILE_MODE, preparePrivateLogFile, redactRemoteControlSecrets } from './utils.js'
+import { formatLogValue, type LogMode } from './log-privacy.js'
+import { LOG_FILE_PATH, LOG_MODE, PRIVATE_FILE_MODE, preparePrivateLogFile, redactRemoteControlSecrets } from './utils.js'
 
 export type Logger = {
-  log(...args: unknown[]): Promise<void>
-  error(...args: unknown[]): Promise<void>
+  /**
+   * `message` is written as is. Pass anything that can hold script code, page content, typed text or an
+   * error as `data`: the default log mode writes only its outline.
+   *
+   * WAIVER(no contents in `message`): nothing stops a caller from interpolating contents into `message`.
+   * A closed set of typed log events would, but it means rewriting every log call. Debt, removed by that set.
+   */
+  log(message: string, ...data: unknown[]): Promise<void>
+  error(message: string, ...data: unknown[]): Promise<void>
   /** Flush buffered log lines to disk */
   flush(): Promise<void>
   /** Flush buffered log lines synchronously. Use in fatal and exit handlers. */
@@ -28,8 +35,19 @@ function rotateLogFile(filePath: string) {
   }
 }
 
-export function createFileLogger({ logFilePath }: { logFilePath?: string } = {}): Logger {
+function createDisabledLogger(logFilePath: string): Logger {
+  const ignore = async (): Promise<void> => {}
+  return { log: ignore, error: ignore, flush: ignore, flushSync: () => {}, logFilePath }
+}
+
+export function createFileLogger({
+  logFilePath,
+  mode = LOG_MODE,
+}: { logFilePath?: string; mode?: LogMode } = {}): Logger {
   const resolvedLogFilePath = logFilePath || LOG_FILE_PATH
+  if (mode === 'off') {
+    return createDisabledLogger(resolvedLogFilePath)
+  }
   // Keep the previous run's log: the CLI restarts a crashed relay, and the crash line must survive.
   rotateLogFile(resolvedLogFilePath)
   preparePrivateLogFile(resolvedLogFilePath)
@@ -64,15 +82,10 @@ export function createFileLogger({ logFilePath }: { logFilePath?: string } = {})
     flushSync()
   }
 
-  const log = (...args: unknown[]): Promise<void> => {
-    const message = args
-      .map((arg) => {
-        const value =
-          typeof arg === 'string' ? arg : util.inspect(arg, { depth: null, colors: false, maxStringLength: 1000 })
-        return redactRemoteControlSecrets(value)
-      })
-      .join(' ')
-    buffer.push(stripAnsi(message))
+  const log = (message: string, ...data: unknown[]): Promise<void> => {
+    const values = data.map((value) => formatLogValue({ value, mode }))
+    const line = [message, ...values].map(redactRemoteControlSecrets).join(' ')
+    buffer.push(stripAnsi(line))
     if (!flushTimer) {
       flushTimer = setInterval(() => {
         queue = queue.then(flushBuffer)

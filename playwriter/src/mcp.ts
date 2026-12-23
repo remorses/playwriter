@@ -16,7 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import dedent from 'string-dedent'
-import { LOG_FILE_PATH, VERSION, parseRelayHost } from './utils.js'
+import { LOG_HINT, VERSION, parseRelayHost } from './utils.js'
 import { ensureRelayServer, RELAY_PORT } from './relay-client.js'
 import { boundExecuteOutput } from './executor.js'
 import { installProcessGuard } from './process-guard.js'
@@ -72,7 +72,9 @@ function getLogServerUrl(): string {
   return `http://127.0.0.1:${RELAY_PORT}/mcp-log`
 }
 
-async function sendLogToRelayServer(level: string, ...args: any[]) {
+async function sendLogToRelayServer(level: string, message: string, ...data: unknown[]) {
+  // Errors serialize to {} in JSON
+  const args = [message, ...data.map((value) => (value instanceof Error ? value.stack : value))]
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     const token = process.env.PLAYWRITER_TOKEN
@@ -92,13 +94,13 @@ async function sendLogToRelayServer(level: string, ...args: any[]) {
 
 /** Logs to stderr (stdout is the MCP protocol) and to the relay log file. Fire-and-forget. */
 const mcpLogger = {
-  log: (...args: any[]) => {
-    console.error(...args)
-    void sendLogToRelayServer('log', ...args)
+  log: (message: string, ...data: unknown[]) => {
+    console.error(message, ...data)
+    void sendLogToRelayServer('log', message, ...data)
   },
-  error: (...args: any[]) => {
-    console.error(...args)
-    void sendLogToRelayServer('error', ...args)
+  error: (message: string, ...data: unknown[]) => {
+    console.error(message, ...data)
+    void sendLogToRelayServer('error', message, ...data)
   },
 }
 
@@ -220,7 +222,7 @@ for (const name of ['debugger-api', 'editor-api', 'styles-api']) {
 
 const promptContent =
   fs.readFileSync(path.join(__dirname, '..', 'dist', 'prompt.md'), 'utf-8') +
-  `\n\nfor debugging internal playwriter errors, check playwriter relay server logs at: ${LOG_FILE_PATH}`
+  `\n\nfor debugging internal playwriter errors: ${LOG_HINT}`
 
 const sessionParam = z
   .string()

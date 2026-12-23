@@ -412,8 +412,8 @@ interface OutputScope {
 }
 
 export interface ExecutorLogger {
-  log(...args: any[]): void
-  error(...args: any[]): void
+  log(message: string, ...data: unknown[]): void
+  error(message: string, ...data: unknown[]): void
 }
 
 export interface CdpConfig {
@@ -740,8 +740,8 @@ export class PlaywrightExecutor {
     this.sandboxedRequire = this.createSandboxedRequire(require)
     this.ghostCursorController = new GhostCursorController({
       logger: {
-        error: (...args: unknown[]) => {
-          this.logger.error(...args)
+        error: (message, ...data) => {
+          this.logger.error(message, ...data)
         },
       },
     })
@@ -755,7 +755,7 @@ export class PlaywrightExecutor {
         callback(...args)
       } catch (error) {
         const message = describeThrown(error)
-        this.logger.error(`[sandbox] ${kind} callback threw:`, message)
+        this.logger.error(`[sandbox] ${kind} callback threw:`, error)
         this.enqueueWarning(`${kind} callback threw: ${message}`)
       }
     }
@@ -1936,11 +1936,11 @@ export class PlaywrightExecutor {
           outputDir: this.sessionCwd ? path.join(this.sessionCwd, 'tmp') : os.tmpdir(),
           collector: screenshotCollector,
           logger: {
-            info: (...args) => {
-              this.logger.error('[playwriter]', ...args)
+            info: (message, ...data) => {
+              this.logger.error(`[playwriter] ${message}`, ...data)
             },
-            error: (...args) => {
-              this.logger.error('[playwriter]', ...args)
+            error: (message, ...data) => {
+              this.logger.error(`[playwriter] ${message}`, ...data)
             },
           },
         })
@@ -1972,11 +1972,11 @@ export class PlaywrightExecutor {
 
       // Screen recording (native Page.startScreenRecording) and RTMP streaming (screencast), see screen-recording.ts
       const captureLogger = {
-        log: (...args: unknown[]) => {
-          this.logger.log('[playwriter]', ...args)
+        log: (message: string, ...data: unknown[]) => {
+          this.logger.log(`[playwriter] ${message}`, ...data)
         },
-        error: (...args: unknown[]) => {
-          this.logger.error('[playwriter]', ...args)
+        error: (message: string, ...data: unknown[]) => {
+          this.logger.error(`[playwriter] ${message}`, ...data)
         },
       }
       const recordingApi = createRecordingApi({
@@ -2351,7 +2351,7 @@ export class PlaywrightExecutor {
         error?.name === 'TimeoutError' ||
         error?.name === 'AbortError'
 
-      this.logger.error('Error in execute:', errorStack)
+      this.logger.error('Error in execute:', error)
 
       // A failed action often means a challenge appeared, also without a navigation, so check state pages too.
       if (this.navigatedPages && !(error instanceof ExecuteCancelledError)) {

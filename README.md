@@ -418,7 +418,12 @@ playwriter logfile  # prints the log file path
 # typically: ~/.playwriter/relay-server.log
 ```
 
-The relay log contains extension, MCP and WebSocket server logs. A separate CDP JSONL log is also created alongside it (see `playwriter logfile`). Both are recreated on each server start.
+The relay log contains extension, MCP and WebSocket server logs. A separate CDP JSONL log is also created alongside it (see `playwriter logfile`). Both are recreated on each server start, and the relay log of the previous run is kept as `relay-server.log.1`.
+
+By default the logs leave out script code, typed text, URLs, page content and error messages, and keep only their sizes, plus CDP method names, ids and stack frames. Set `PLAYWRITER_LOG` before the relay starts to change that:
+
+- `PLAYWRITER_LOG=full` keeps the contents, for a debugging run. The files can then hold passwords and other secrets
+- `PLAYWRITER_LOG=off` writes no log files. Files from earlier runs stay until you delete them
 
 Example: summarize CDP traffic counts by direction + method:
 

@@ -6,7 +6,7 @@ icon: lucide:bug
 
 ## Relay server logs
 
-The relay server logs everything: extension connections, CDP events, MCP messages, and errors. Two log files are created each time the server starts:
+The relay server logs extension connections, CDP events, MCP messages, and errors. Two log files are created each time the server starts:
 
 ```bash
 playwriter logfile
@@ -17,7 +17,7 @@ playwriter logfile
 
 **`relay-server.log`** contains human-readable logs from the extension, MCP, and WebSocket server.
 
-**`cdp.jsonl`** is a JSON Lines file with every CDP command, response, and event. Long strings are truncated. Use `jq` to analyze traffic:
+**`cdp.jsonl`** is a JSON Lines file with the method, ids and sizes of every CDP command, response, and event. Use `jq` to analyze traffic:
 
 ```bash
 # Count CDP messages by direction and method
@@ -28,6 +28,8 @@ grep -i error ~/.playwriter/relay-server.log | tail -20
 ```
 
 Both files are **recreated** every time the server starts, so they only contain logs from the current session.
+
+By default the logs leave out script code, typed text, URLs, page content and error messages. To see them while you debug, stop the relay and start it with `PLAYWRITER_LOG=full`. The files can then hold passwords and other secrets. See [Debugging configuration](./configuration.mdx#debugging-configuration).
 
 ## Known issues
 

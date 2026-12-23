@@ -115,3 +115,11 @@ jq -r '.direction + "\t" + (.message.method // "response")' ~/.playwriter/cdp.js
 ```
 
 Both files are recreated every time the relay server starts.
+
+`PLAYWRITER_LOG` sets what they hold. The relay reads it once, when it starts:
+
+| Value | What is written |
+|---|---|
+| `outline` (default) | CDP method names, ids, sizes, error codes and stack frames. No script code, typed text, URLs, page content or error messages |
+| `full` | Contents too, for a debugging run. The files can then hold passwords and other secrets |
+| `off` | No log files. Files from earlier runs stay until you delete them |

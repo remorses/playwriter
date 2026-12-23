@@ -131,7 +131,7 @@ describe('CDP log privacy', () => {
   it('drops screencast frames and redacts remote-control secrets', async () => {
     const tmpDir = makeTmpDir()
     const logFile = path.join(tmpDir, 'cdp.jsonl')
-    const logger = createCdpLogger({ logFilePath: logFile })
+    const logger = createCdpLogger({ logFilePath: logFile, mode: 'full' })
     const secret = 'abc123'
 
     logger.log({
@@ -176,10 +176,10 @@ describe('CDP log privacy', () => {
   it('redacts remote-control secrets from relay logs', async () => {
     const tmpDir = makeTmpDir()
     const logFile = path.join(tmpDir, 'relay.log')
-    const logger = createFileLogger({ logFilePath: logFile })
+    const logger = createFileLogger({ logFilePath: logFile, mode: 'full' })
     const secret = 'abc123'
 
-    await logger.log({
+    await logger.log('Remote control:', {
       viewer: `https://playwriter.dev/remote-control#${secret}`,
       tunnel: `wss://${secret}-tunnel.playwriter.dev/extension`,
     })

@@ -21,7 +21,7 @@ export type FaultOwner = {
 }
 
 export type GuardLogger = {
-  error(...args: unknown[]): unknown
+  error(message: string, ...data: unknown[]): unknown
   /** Write buffered lines to disk now. Called before process.exit. */
   flushSync?(): void
 }
@@ -81,7 +81,7 @@ export function installProcessGuard({ logger }: { logger: GuardLogger }) {
     }
     windowLogs += 1
     const target = owned ? ', reported to its session' : ''
-    logger.error(`[process-guard] contained ${kind} #${faultCount}${target}: ${describeThrown(error)}`)
+    logger.error(`[process-guard] contained ${kind} #${faultCount}${target}:`, error)
   }
 
   process.on('unhandledRejection', (reason) => {

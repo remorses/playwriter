@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseLogMode } from './log-privacy.js'
 import type { TabGroupColor } from './protocol.js'
 
 // Playwriter extension IDs - used for validation and Chrome flag commands.
@@ -109,7 +110,16 @@ export const LOG_FILE_PATH = process.env.PLAYWRITER_LOG_FILE_PATH || path.join(L
 export const LOG_CDP_FILE_PATH =
   process.env.PLAYWRITER_CDP_LOG_FILE_PATH || path.join(path.dirname(LOG_FILE_PATH), 'cdp.jsonl')
 
-/** Logs hold cookies, typed text and page content: only this OS user may read them. */
+/** The relay reads this once, when it starts. */
+export const LOG_MODE = parseLogMode(process.env.PLAYWRITER_LOG)
+
+/** Tells the user where to look after a relay failure. */
+export const LOG_HINT =
+  LOG_MODE === 'off'
+    ? 'Relay logs are off. Unset PLAYWRITER_LOG and try again to get logs.'
+    : `Check logs at: ${LOG_FILE_PATH}`
+
+/** With PLAYWRITER_LOG=full, logs hold script code, typed text and page content: only this OS user may read them. */
 export const PRIVATE_FILE_MODE = 0o600
 const PRIVATE_DIR_MODE = 0o700
 

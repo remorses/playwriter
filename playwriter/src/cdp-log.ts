@@ -1,5 +1,6 @@
 import fs from 'node:fs'
-import { LOG_CDP_FILE_PATH, PRIVATE_FILE_MODE, preparePrivateLogFile, redactRemoteControlSecrets } from './utils.js'
+import { outlineCdpMessage, type LogMode } from './log-privacy.js'
+import { LOG_CDP_FILE_PATH, LOG_MODE, PRIVATE_FILE_MODE, preparePrivateLogFile, redactRemoteControlSecrets } from './utils.js'
 
 export type CdpLogEntry = {
   timestamp: string
@@ -61,8 +62,12 @@ export function createCdpLogger({
   logFilePath,
   maxStringLength,
   maxEntries,
-}: { logFilePath?: string; maxStringLength?: number; maxEntries?: number } = {}): CdpLogger {
+  mode = LOG_MODE,
+}: { logFilePath?: string; maxStringLength?: number; maxEntries?: number; mode?: LogMode } = {}): CdpLogger {
   const resolvedLogFilePath = logFilePath || LOG_CDP_FILE_PATH
+  if (mode === 'off') {
+    return { log: () => {}, flush: async () => {}, logFilePath: resolvedLogFilePath }
+  }
   preparePrivateLogFile(resolvedLogFilePath)
 
   let queue: Promise<void> = Promise.resolve()
@@ -125,7 +130,8 @@ export function createCdpLogger({
       return
     }
     const replacer = createTruncatingReplacer({ maxStringLength: maxLength })
-    const line = JSON.stringify(entry, replacer)
+    const loggedEntry = mode === 'full' ? entry : { ...entry, message: outlineCdpMessage(entry.message) }
+    const line = JSON.stringify(loggedEntry, replacer)
     buffer.push(line)
     if (!flushTimer) {
       flushTimer = setInterval(() => {

@@ -3,7 +3,7 @@ import { createFileLogger } from './create-logger.js'
 import { installProcessGuard } from './process-guard.js'
 import { RELAY_PORT, waitForRelayVersion } from './relay-client.js'
 import { flushTelemetry, startRelayTelemetry } from './telemetry.js'
-import { LOG_CDP_FILE_PATH } from './utils.js'
+import { LOG_CDP_FILE_PATH, LOG_MODE } from './utils.js'
 
 process.title = 'playwriter-ws-server'
 
@@ -53,8 +53,10 @@ export async function startServer({
   }
 
   console.log('CDP Relay Server running. Press Ctrl+C to stop.')
-  console.log('Logs are being written to:', logger.logFilePath)
-  console.log('CDP logs are being written to:', LOG_CDP_FILE_PATH)
+  if (LOG_MODE !== 'off') {
+    console.log('Logs are being written to:', logger.logFilePath)
+    console.log('CDP logs are being written to:', LOG_CDP_FILE_PATH)
+  }
 
   startRelayTelemetry()
 

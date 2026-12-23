@@ -67,8 +67,8 @@ export function parseRecording(content: string): RecordedEvent[] {
 }
 
 interface RecorderLogger {
-  log: (...args: unknown[]) => void
-  error: (...args: unknown[]) => void
+  log: (message: string, ...data: unknown[]) => void
+  error: (message: string, ...data: unknown[]) => void
 }
 
 interface RecorderAction {

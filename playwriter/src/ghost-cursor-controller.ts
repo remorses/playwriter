@@ -15,7 +15,7 @@ import {
 } from './ghost-cursor.js'
 
 interface GhostCursorLogger {
-  error: (...args: unknown[]) => void
+  error: (message: string, ...data: unknown[]) => void
 }
 
 interface RecordingTargetOptions {

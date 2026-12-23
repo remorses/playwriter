@@ -12,6 +12,7 @@ export default defineConfig({
     env: {
       PLAYWRITER_NODE_ENV: 'development',
       PLAYWRITER_TELEMETRY: '0',
+      PLAYWRITER_LOG: 'outline',
     },
   },
 })

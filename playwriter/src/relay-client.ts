@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import pc from 'picocolors'
 import dedent from 'string-dedent'
 import { getListeningPidsForPort, killPid } from './kill-port.js'
-import { VERSION, getCdpUrl, sleep, LOG_FILE_PATH } from './utils.js'
+import { VERSION, getCdpUrl, sleep, LOG_HINT } from './utils.js'
 import { isRemoteExtensionKey } from './relay-state.js'
 import { getChromium, type Browser } from './playwright-import.js'
 import type { TabGroupColor } from './protocol.js'
@@ -456,7 +456,7 @@ async function ensureRelayServerImpl(options: EnsureRelayServerOptions = {}): Pr
   }
 
   const waitedMs = Date.now() - startTime
-  throw new Error(`Failed to start CDP relay server within ${waitedMs}ms. Check logs at: ${LOG_FILE_PATH}`)
+  throw new Error(`Failed to start CDP relay server within ${waitedMs}ms. ${LOG_HINT}`)
 }
 
 export type CreatedRelaySession = {
