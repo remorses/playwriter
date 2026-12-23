@@ -1612,7 +1612,9 @@ async function handleCommand(
           const released = await releaseTabForNewSession({
             tabId,
             release: disconnectTab,
-            reconnect: () => connectTab(tabId, { groupTitle, groupKey, groupColor }),
+            reconnect: async () => {
+              if (!store.getState().tabs.has(tabId)) await connectTab(tabId, { groupTitle, groupKey, groupColor })
+            },
           })
           if (released) return
           await sendCommandWithTimeout({ tabId }, 'Target.setAutoAttach', params, 10000)
@@ -3181,8 +3183,8 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
     return
   }
 
-  // While a site question waits, the click brings it to the front
-  if (await focusQuestion()) {
+  // While a site question waits, the click brings it to the front. On a connected tab, it stops the agent
+  if (store.getState().tabs.get(tab.id)?.state !== 'connected' && (await focusQuestion())) {
     return
   }
 
@@ -3199,11 +3201,7 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
   const tabInfo = tabs.get(tab.id)
 
   // An icon click on a disconnected tab approves its site in this tab
-  if (tabInfo?.state === 'connected') {
-    await forgetTabApprovals(tab.id)
-  } else {
-    await approveSiteInTab({ tabId: tab.id, url: tab.url })
-  }
+  if (tabInfo?.state !== 'connected') await approveSiteInTab({ tabId: tab.id, url: tab.url })
 
   // A click that disconnects clears it again in detachTab
   if (isOwnExtensionPage(tab.url)) {
@@ -3231,6 +3229,7 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
 
   if (tabInfo?.state === 'connected') {
     await disconnectTab(tab.id)
+    await forgetTabApprovals(tab.id)
   } else {
     await connectTab(tab.id)
   }
@@ -3398,6 +3397,7 @@ async function toggleAskBeforeNewSite(tabId: number): Promise<void> {
   const checked = !(await isAskingBeforeNewSite())
   await setAskBeforeNewSite(checked)
   updateSiteAnswerMenus(checked)
+  checkConnectedTabs()
   await toastTab(tabId, checked ? 'Asking before new sites' : 'Not asking')
 }
 
@@ -4002,6 +4002,7 @@ async function runMenuAction(info: chrome.contextMenus.OnClickData, tab: chrome.
         return await toggleAskBeforeNewSite(tabId)
       case MENU.forgetSiteAnswers:
         await forgetSiteAnswers()
+        checkConnectedTabs()
         return await toastTab(tabId, 'Forgot site answers')
       case MENU.copyRemoteId:
         return await copyRemoteText({ tabId, kind: 'id' })
@@ -4332,6 +4333,10 @@ function checkNavigation(options: { details: { tabId: number; frameId: number; u
   checkTabNavigation({ tabId, url, phase, release: disconnectTab, waitForRelease }).catch((error: Error) => {
     logger.debug('Navigation to a site without an approval:', tabId, error.message)
   })
+}
+/** Tabs can show a site without an approval after the user turns the mode on or forgets the answers. */
+function checkConnectedTabs(): void {
+  for (const tabId of store.getState().tabs.keys()) checkNavigation({ details: { tabId, frameId: 0, url: '' }, phase: 'committed' })
 }
 chrome.webNavigation.onBeforeNavigate.addListener((details) => checkNavigation({ details, phase: 'started' }))
 chrome.webNavigation.onCommitted.addListener((details) => checkNavigation({ details, phase: 'committed' }))

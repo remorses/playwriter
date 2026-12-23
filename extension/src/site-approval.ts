@@ -20,7 +20,7 @@ const ACTION_WAIT_MS = 8000
 // A tab that received an agent action this recently is in use. See checkTabCommand.
 const IN_USE_MS = 30000
 
-/** `moved`: the tab closed or left the site, so the question no longer applies. */
+/** `moved`: the tab closed, left the site or was disconnected, or the mode is off, so the question no longer applies. */
 export type ApprovalAnswer = 'tab' | 'chrome' | 'deny' | 'dismiss' | 'moved'
 
 let enabled = false
@@ -53,6 +53,7 @@ export async function isAskingBeforeNewSite(): Promise<boolean> {
 export async function setAskBeforeNewSite(value: boolean): Promise<void> {
   await loaded
   enabled = value
+  if (!value) for (const { answer } of openQuestions.values()) answer('moved')
   await chrome.storage.local.set({ [SETTING_KEY]: value })
 }
 
@@ -71,6 +72,7 @@ export async function approveSiteInTab(options: { tabId: number; url: string | u
 }
 
 export async function forgetTabApprovals(tabId: number): Promise<void> {
+  endQuestionsForTab(tabId)
   await loaded
   lastActions.delete(tabId)
   if (!approvals.tabs[tabId]) return
@@ -113,11 +115,7 @@ const pendingAnswers = new Map<string, Promise<ApprovalAnswer>>()
 // One window at a time, like system permission prompts.
 let windowQueue: Promise<unknown> = Promise.resolve()
 
-async function showQuestionWindow(question: SiteQuestion): Promise<ApprovalAnswer> {
-  const id = crypto.randomUUID()
-  const answered = new Promise<ApprovalAnswer>((resolve) => {
-    openQuestions.set(id, { question, answer: resolve })
-  })
+async function showQuestionWindow(id: string, answered: Promise<ApprovalAnswer>): Promise<ApprovalAnswer> {
   // The page sets its height to fit its text
   const size = { width: 340, height: 380 }
   const opener = await chrome.windows.getLastFocused().catch(() => undefined)
@@ -131,7 +129,6 @@ async function showQuestionWindow(question: SiteQuestion): Promise<ApprovalAnswe
     return await answered
   } finally {
     const windowId = openQuestions.get(id)?.windowId
-    openQuestions.delete(id)
     if (windowId !== undefined) void chrome.windows.remove(windowId).catch(() => {})
   }
 }
@@ -140,8 +137,15 @@ function ask(question: SiteQuestion): Promise<ApprovalAnswer> {
   const key = JSON.stringify(question)
   const pending = pendingAnswers.get(key)
   if (pending) return pending
+  const id = crypto.randomUUID()
+  const answered = new Promise<ApprovalAnswer>((resolve) => {
+    openQuestions.set(id, { question, answer: resolve })
+  })
   const answer = windowQueue
     .then(async (): Promise<ApprovalAnswer> => {
+      // The question can end while another window is open
+      const ended = await Promise.race([answered, undefined])
+      if (ended) return ended
       // An earlier window can have answered this question
       if (question.action !== 'listTabs') {
         const decision = getSiteDecision({ approvals, ...question })
@@ -149,16 +153,17 @@ function ask(question: SiteQuestion): Promise<ApprovalAnswer> {
       }
       // The tab can close or leave the site while another window is open
       if (question.action === 'use' && question.tabId !== undefined && !(await getTabSites(question.tabId)).includes(question.site)) return 'moved'
-      const result = await showQuestionWindow(question)
+      const result = await showQuestionWindow(id, answered)
       await saveAnswer(question, result)
       return result
     })
-    .finally(() => {
-      pendingAnswers.delete(key)
-    })
-  pendingAnswers.set(key, answer)
+    .finally(() => openQuestions.delete(id))
   windowQueue = answer.catch(() => {})
-  return answer
+  // A question that ends does not wait for its turn in the queue, so the same question can be asked again
+  const ended = answered.then((value) => (value === 'moved' ? value : answer))
+  const result = Promise.race([answer, ended]).finally(() => pendingAnswers.delete(key))
+  pendingAnswers.set(key, result)
+  return result
 }
 
 async function saveAnswer(question: SiteQuestion, answer: ApprovalAnswer): Promise<void> {
@@ -243,7 +248,8 @@ async function askForAction(question: SiteQuestion, target: string): Promise<App
 }
 
 function requireAllowed(answer: ApprovalAnswer, target: string): void {
-  if (answer === 'moved') throw new Error(`The tab closed or left ${target} before the user answered.`)
+  if (!enabled) return
+  if (answer === 'moved') throw new Error(`The question about ${target} no longer applies. Try again.`)
   if (answer === 'deny') throw new Error(deniedMessage(target))
   if (answer === 'dismiss') throw new Error(dismissedMessage(target))
 }
@@ -292,7 +298,7 @@ export async function releaseTabForNewSession(options: {
   if (!site) return false
   const question: SiteQuestion = { action: 'use', site, tabId }
   void pendingAnswers.get(JSON.stringify(question))?.then((answer) => {
-    if (answer === 'tab' || answer === 'chrome') return reconnect()
+    if (answer === 'tab' || answer === 'chrome' || !enabled) return reconnect()
   })
   await release(tabId)
   return true
@@ -318,14 +324,12 @@ type TabReleaser = {
  */
 export async function checkTabCommand(options: TabReleaser & { tabId: number; method: string; params: any }): Promise<void> {
   const { method, params, ...rest } = options
-  if (!(await isAskingBeforeNewSite())) return
-  const kind = getCommandKind(method, params)
-  if (kind === 'free') return
   const { tabId } = options
-  if (kind === 'action') {
-    lastActions.set(tabId, Date.now())
-    return checkTab({ ...rest, kind })
-  }
+  const kind = getCommandKind(method, params)
+  // Also while the mode is off, so that turning it on does not release a tab in use
+  if (kind === 'action') lastActions.set(tabId, Date.now())
+  if (kind === 'free' || !(await isAskingBeforeNewSite())) return
+  if (kind === 'action') return checkTab({ ...rest, kind })
   // One at a time, so setup commands keep their order after the answer. Playwright misses the load
   // event when Page.setLifecycleEventsEnabled overtakes Page.getFrameTree.
   const previous = setupChecks.get(tabId) ?? Promise.resolve()
@@ -354,6 +358,7 @@ export async function checkTabNavigation(
 
 async function checkTab(options: TabReleaser & { tabId: number; kind: 'setup' | 'action' }): Promise<void> {
   const { tabId, kind, release, waitForRelease } = options
+  if (!enabled) return
   const site = await getSiteToCheck(tabId)
   if (!site) return
   const decision = getSiteDecision({ approvals, site, tabId })

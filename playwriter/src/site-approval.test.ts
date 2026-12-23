@@ -297,6 +297,27 @@ describe('site approval', () => {
     })
   }, 60000)
 
+  it('an icon click on the tab, or turning the mode off, ends a waiting question', async () => {
+    const code = js`await state.page.click('#link'); await state.page.waitForURL('**/linked'); return await state.page.title()`
+    const stopped = execute({ sessionId: await openAllowedTab(), code, timeout: 5000 })
+    await expect.poll(() => approvalPages().length, { timeout: 10000 }).toBe(1)
+    const worker = await getExtensionServiceWorker(testCtx!.browserContext)
+    const tabId = await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: '*://127.0.0.1/linked' })
+      ;(chrome.action.onClicked as any).dispatch(tab)
+      return tab.id!
+    })
+    await expect.poll(() => approvalPages().length).toBe(0)
+    expect((await stopped).text).toContain('Page closed')
+    expect(await worker.evaluate((id) => globalThis.getExtensionState().tabs.has(id), tabId)).toBe(false)
+    const running = execute({ sessionId: await openAllowedTab(), code })
+    await expect.poll(() => approvalPages().length, { timeout: 10000 }).toBe(1)
+    await runInWorker('playwriter-ask-before-new-site')
+    expect((await running).text).toBe('[return value] 127.0.0.1')
+    expect(approvalPages()).toHaveLength(0)
+    await runInWorker('playwriter-ask-before-new-site')
+  }, 60000)
+
   it('returns only the cookies of allowed sites, and rejects Ghost Browser APIs with the reason', async () => {
     const sessionId = await openAllowedTab()
     await testCtx!.browserContext.addCookies([{ name: 'private', value: '1', domain: '127.0.0.1', path: '/' }])
