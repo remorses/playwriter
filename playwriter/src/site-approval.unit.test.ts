@@ -34,13 +34,15 @@ describe('site approval', () => {
   test('finds each site that a command names, also when a cookie has a URL and a domain', () => {
     const cookies = [{ url: 'https://a.com/', domain: '.b.com' }, { domain: 'c.com' }]
     const sites = (method: string, params: any) =>
-      getNamedUrls({ method, params, pausedResponses: new Map([['1', 'https://e.com/']]) }).map(getSite)
+      getNamedUrls({ method, params, pausedUrl: 'https://e.com/' }).map(getSite)
     expect(sites('Network.setCookies', { cookies })).toEqual(['a.com', 'b.com', 'c.com'])
     expect(sites('Network.getCookies', { urls: ['wss://d.com/'] })).toEqual(['d.com'])
     expect(sites('Runtime.evaluate', { url: 'https://a.com/' })).toEqual([])
     expect(sites('Fetch.getResponseBody', { requestId: '1' })).toEqual(['e.com'])
     expect(sites('Fetch.continueResponse', { requestId: '1' })).toEqual([])
     expect(sites('Fetch.continueResponse', { requestId: '1', responseHeaders: [] })).toEqual(['e.com'])
-    expect(sites('Fetch.continueRequest', { requestId: '2', url: 'https://f.com/' })).toEqual(['f.com'])
+    expect(sites('Fetch.continueRequest', { requestId: '1', url: 'https://f.com/' })).toEqual(['e.com', 'f.com'])
+    expect(sites('Fetch.fulfillRequest', { requestId: '1', authChallengeResponse: { response: 'Default' } })).toEqual(['e.com'])
+    expect(sites('Fetch.continueWithAuth', { requestId: '1', authChallengeResponse: { response: 'ProvideCredentials' } })).toEqual(['e.com'])
   })
 })

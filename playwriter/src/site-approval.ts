@@ -89,23 +89,27 @@ const FREE_COMMANDS = new Set(['IO.close', 'Page.stopScreenRecording', 'Runtime.
  * `free`: the command only resumes, detaches or ends something that the agent holds, so it runs on every
  * site. Without it, an iframe that Playwright paused at start stays frozen for the user too.
  */
-export function getCommandKind(method: string): 'free' | 'setup' | 'action' {
-  if (FREE_COMMANDS.has(method)) return 'free'
+export function getCommandKind(method: string, params?: any): 'free' | 'setup' | 'action' {
+  const endsPause = /^Fetch\.(continue|fail)/.test(method) && !usesPausedRequest(method, params)
+  if (FREE_COMMANDS.has(method) || endsPause) return 'free'
   return SETUP_COMMANDS.has(method) ? 'setup' : 'action'
+}
+
+/** The command reads, changes or answers a request that Fetch holds. Else the request only continues or fails. */
+export function usesPausedRequest(method: string, params: any): boolean {
+  if (method === 'Fetch.continueWithAuth') return !['Default', 'CancelAuth'].includes(params?.authChallengeResponse?.response)
+  if (/^Fetch\.continue(Request|Response)$/.test(method)) return Object.keys(params ?? {}).some((key) => !['requestId', 'interceptResponse'].includes(key))
+  return /^Fetch\.(fulfillRequest|getResponseBody|takeResponseBodyAsStream)$/.test(method)
 }
 
 /**
  * URLs that a command reaches without a tab that shows them. A cookie domain also gives a URL.
- * `pausedResponses` has the URL of each response that Fetch holds, by request id: the agent can read
- * its body, or open it to page code with new headers, before the tab shows the site.
+ * `pausedUrl` is the URL of the request that Fetch holds: the agent can answer it, read its response,
+ * or open the response to page code with new headers, before the tab shows the site.
  */
-export function getNamedUrls(options: { method: string; params: any; pausedResponses: ReadonlyMap<string, string> }): string[] {
-  const { method, params, pausedResponses } = options
-  if (method === 'Fetch.continueRequest') return params?.url ? [params.url] : []
-  if (/^Fetch\.(getResponseBody|takeResponseBodyAsStream)$/.test(method) || (method === 'Fetch.continueResponse' && params?.responseHeaders)) {
-    const url = pausedResponses.get(params?.requestId)
-    return url ? [url] : []
-  }
+export function getNamedUrls(options: { method: string; params: any; pausedUrl?: string }): string[] {
+  const { method, params, pausedUrl } = options
+  if (usesPausedRequest(method, params)) return [pausedUrl, params.url].filter(Boolean)
   if (!/^Network\.(getCookies|setCookies?|deleteCookies|loadNetworkResource)$/.test(method)) return []
   const named = [params, ...(params?.cookies ?? [])].flatMap((item) => [item?.url, item?.domain && `http://${item.domain.replace(/^\./, '')}`])
   return [...(params?.urls ?? []), ...named].filter(Boolean)

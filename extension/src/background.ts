@@ -37,9 +37,11 @@ import {
 import { handleGhostBrowserCommand, type GhostBrowserCommandParams } from 'playwriter/src/ghost-browser'
 import { RemoteTunnel } from './remote-tunnel'
 import {
+  answersPreflightOfNewSite,
   approveSiteInTab,
   checkTabCommand,
   checkTabNavigation,
+  failPausedRequest,
   filterCookies,
   focusQuestion,
   forgetSiteAnswers,
@@ -51,7 +53,7 @@ import {
   requireSite,
   requireTabList,
   setAskBeforeNewSite,
-  trackPausedResponse,
+  trackPausedRequest,
 } from './site-approval'
 import {
   canReattach,
@@ -1563,18 +1565,29 @@ async function handleCommand(
     await tabReattaches.get(targetTabId)
   }
 
-  // Check the site that the tab shows now, see checkTabCommand.
-  if (targetTabId && !isProfileCookieCommand(msg.params.method, msg.params.params)) {
-    await checkTabCommand({ tabId: targetTabId, method: msg.params.method, release: disconnectTab, waitForRelease })
-  }
-  if (msg.params.method === 'Page.navigate') {
-    await requireSite({ url: msg.params.params?.url, tabId: targetTabId })
-  }
-  if (asking) {
-    await requireNamedSites({ method: msg.params.method, params: msg.params.params, tabId: targetTabId })
-  }
-
   const debuggee = targetTabId ? { tabId: targetTabId } : undefined
+  const debuggerSession: chrome.debugger.DebuggerSession = {
+    ...debuggee,
+    sessionId: msg.params.sessionId !== targetTab?.sessionId ? msg.params.sessionId : undefined,
+  }
+  const command = { session: debuggerSession, method: msg.params.method, params: msg.params.params as any }
+
+  try {
+    // Check the site that the tab shows now, see checkTabCommand.
+    if (targetTabId && !isProfileCookieCommand(command.method, command.params)) {
+      await checkTabCommand({ tabId: targetTabId, method: command.method, params: command.params, release: disconnectTab, waitForRelease })
+    }
+    if (command.method === 'Page.navigate') {
+      await requireSite({ url: command.params?.url, tabId: targetTabId })
+    }
+    if (asking && answersPreflightOfNewSite(command)) {
+      return await chrome.debugger.sendCommand(debuggerSession, 'Fetch.continueRequest', { requestId: command.params.requestId })
+    }
+    if (asking) await requireNamedSites(command)
+  } catch (error) {
+    await failPausedRequest(command)
+    throw error
+  }
 
   // Root-level Target.setAutoAttach must apply to all connected tabs since
   // CDP auto-attach is per-debugger-session. Without this, OOPIF targets never attach.
@@ -1694,11 +1707,6 @@ async function handleCommand(
 
   logger.debug('CDP command:', msg.params.method, 'for tab:', targetTabId)
 
-  const debuggerSession: chrome.debugger.DebuggerSession = {
-    ...debuggee,
-    sessionId: msg.params.sessionId !== targetTab.sessionId ? msg.params.sessionId : undefined,
-  }
-
   const method = msg.params.method
   const isRootSession = !debuggerSession.sessionId
   const params = isRootSession
@@ -1739,7 +1747,7 @@ function onDebuggerEvent(source: chrome.debugger.DebuggerSession, method: string
   if (DROPPED_CDP_EVENTS.has(method)) {
     return
   }
-  trackPausedResponse(method, params)
+  trackPausedRequest({ session: source, method, params })
 
   const tab = source.tabId ? store.getState().tabs.get(source.tabId) : undefined
   if (!tab) return

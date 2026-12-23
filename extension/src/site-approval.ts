@@ -9,6 +9,7 @@ import {
   getSiteDecision,
   type SiteApprovals,
   type SiteQuestion,
+  usesPausedRequest,
 } from 'playwriter/src/site-approval'
 
 const SETTING_KEY = 'playwriterAskBeforeNewSite'
@@ -315,10 +316,10 @@ type TabReleaser = {
  * nobody asked for the site, for example an advertising popup or a tab that the user moved to
  * another site, so `release` disconnects the tab without a question.
  */
-export async function checkTabCommand(options: TabReleaser & { tabId: number; method: string }): Promise<void> {
-  const { method, ...rest } = options
+export async function checkTabCommand(options: TabReleaser & { tabId: number; method: string; params: any }): Promise<void> {
+  const { method, params, ...rest } = options
   if (!(await isAskingBeforeNewSite())) return
-  const kind = getCommandKind(method)
+  const kind = getCommandKind(method, params)
   if (kind === 'free') return
   const { tabId } = options
   if (kind === 'action') {
@@ -383,24 +384,52 @@ async function checkTab(options: TabReleaser & { tabId: number; kind: 'setup' | 
 
 // ---- Data without a tab ----
 
-/** URLs of the responses that Fetch holds, by request id. */
-const pausedResponses = new Map<string, string>()
+type SessionCommand = { session: chrome.debugger.DebuggerSession; method: string; params: any }
+
+/** Requests and responses that Fetch holds. Each debugger session counts its own request ids. */
+const pausedRequests = new Map<string, { url: string; method: string }>()
+const pausedKey = ({ session, params }: SessionCommand) => `${session.tabId} ${session.sessionId ?? ''} ${params?.requestId}`
 
 /** Call this for every debugger event, before a client sees it. */
-export function trackPausedResponse(method: string, params: any): void {
-  if (method === 'Fetch.requestPaused' && params?.responseStatusCode !== undefined) pausedResponses.set(params.requestId, params.request.url)
+export function trackPausedRequest(event: SessionCommand): void {
+  if (event.method !== 'Fetch.requestPaused' && event.method !== 'Fetch.authRequired') return
+  const { url, method } = event.params.request
+  pausedRequests.set(pausedKey(event), { url, method })
+  // Entries stay after an answer, so a second answer is checked too. An agent cannot use a request without an entry
+  if (pausedRequests.size > 1000) pausedRequests.delete(pausedRequests.keys().next().value!)
+}
+
+/** Playwright answers CORS preflights itself. Before an approval, the site must answer them, without a question. */
+export function answersPreflightOfNewSite(command: SessionCommand): boolean {
+  const paused = pausedRequests.get(pausedKey(command))
+  if (command.method !== 'Fetch.fulfillRequest' || paused?.method !== 'OPTIONS') return false
+  const site = getSite(paused.url)
+  return site !== null && getSiteDecision({ approvals, site, tabId: command.session.tabId }) !== 'allow'
+}
+
+/** Call this after a refusal. Playwright ignores the error, so without this the request waits for ever. */
+export async function failPausedRequest({ session, method, params }: SessionCommand): Promise<void> {
+  if (!usesPausedRequest(method, params) || method.includes('ResponseBody')) return
+  const { requestId } = params
+  const [failMethod, answer] =
+    method === 'Fetch.continueWithAuth'
+      ? [method, { authChallengeResponse: { response: 'CancelAuth' } }]
+      : ['Fetch.failRequest', { errorReason: 'BlockedByClient' }]
+  await chrome.debugger.sendCommand(session, failMethod, { requestId, ...answer }).catch(() => {})
 }
 
 /** Checks each site that a command names. */
-export async function requireNamedSites(options: { method: string; params: any; tabId?: number }): Promise<void> {
-  const { method, params, tabId } = options
-  for (const url of getNamedUrls({ method, params, pausedResponses })) {
+export async function requireNamedSites(command: SessionCommand): Promise<void> {
+  const { session, method, params } = command
+  const { tabId } = session
+  const pausedUrl = pausedRequests.get(pausedKey(command))?.url
+  if (usesPausedRequest(method, params) && !pausedUrl) throw new Error('This request is not paused.')
+  for (const url of getNamedUrls({ method, params, pausedUrl })) {
     // The relay picks the tab of a cookie command, so an approval in another tab counts too
     const site = getSite(url)
     if (site && isProfileCookieCommand(method, params) && getAllowedSites(approvals).includes(site)) continue
     await requireSite({ url, tabId, action: 'data' })
   }
-  if (/^Fetch\.(continue|fulfill|fail)/.test(method)) pausedResponses.delete(params?.requestId)
 }
 
 /**
@@ -409,7 +438,7 @@ export async function requireNamedSites(options: { method: string; params: any; 
  */
 export function isProfileCookieCommand(method: string, params: any): boolean {
   if (method === 'Network.getAllCookies') return true
-  return method.includes('Cookie') && getNamedUrls({ method, params, pausedResponses }).length > 0
+  return method.includes('Cookie') && getNamedUrls({ method, params }).length > 0
 }
 
 /** Removes the cookies of sites that the user did not allow. */

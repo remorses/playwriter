@@ -15,7 +15,7 @@ describe('site approval', () => {
   let sitePort = 0
   const loadedUrls: string[] = []
   const site = http.createServer((request, response) => {
-    loadedUrls.push(`${request.headers.host?.split(':')[0]}${request.url}`)
+    loadedUrls.push(`${request.method === 'GET' ? '' : `${request.method} `}${request.headers.host?.split(':')[0]}${request.url}`)
     response.setHeader('content-type', 'text/html')
     response.setHeader('set-cookie', 'visited=1')
     response.end(`<title>${request.headers.host?.split(':')[0]}</title><a id="link" href="http://127.0.0.1:${sitePort}/linked">link</a>`)
@@ -179,6 +179,41 @@ describe('site approval', () => {
     })
     expect(await answer('deny')).toBe('Allow agents to use 127.0.0.1?')
     expect((await paused).text).toContain('did not allow agents to use 127.0.0.1')
+  }, 60000)
+
+  it('asks before an agent changes or answers a request to another site', async () => {
+    const sessionId = await openAllowedTab()
+    const other = `http://127.0.0.1:${sitePort}`
+    const load = async (url: string, action: string, options = "mode: 'no-cors'") => {
+      const request = `fetch('${url}', { ${options} }).then(() => 'sent', (error) => error.message)`
+      const code = `await state.page.unrouteAll(); await state.page.route('${url}', (route) => route.${action}); return await state.page.evaluate(() => ${request})`
+      return (await execute({ sessionId, code })).text
+    }
+    expect(await load(`${other}/unchanged`, 'continue()')).toContain('sent')
+    // Playwright answers the preflight, but only the site can accept the request
+    await load(`${other}/preflight`, 'continue()', "method: 'DELETE'")
+    expect(loadedUrls.filter((url) => url.includes('/preflight'))).toEqual(['OPTIONS 127.0.0.1/preflight'])
+    // The second answer comes while the question waits
+    const twice = execute({
+      sessionId,
+      code: js`
+        await state.page.unrouteAll()
+        const cdp = await getCDPSession({ page: state.page })
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*answered*' }] })
+        const paused = new Promise((resolve) => cdp.on('Fetch.requestPaused', resolve))
+        const loaded = state.page.evaluate((url) => fetch(url, { mode: 'no-cors' }).then(() => 'sent', () => 'failed'), '${other}/answered')
+        const { requestId } = await paused
+        const send = () => cdp.send('Fetch.fulfillRequest', { requestId, responseCode: 200 }).then(() => 'answered', () => 'refused')
+        const results = await Promise.all([send(), new Promise((resolve) => setTimeout(resolve, 500)).then(send)])
+        await cdp.send('Fetch.disable')
+        return [...results, await loaded].join()
+      `,
+    })
+    expect(await answer('deny')).toBe('Allow agents to use 127.0.0.1?')
+    expect((await twice).text).toBe('[return value] refused,refused,failed')
+    expect(await load(`${other}/changed`, "continue({ method: 'POST' })")).toContain('Failed to fetch')
+    expect(await load(`http://localhost:${sitePort}/start`, `continue({ url: '${other}/changed' })`)).toContain('Failed to fetch')
+    expect(loadedUrls.join()).not.toContain('127.0.0.1/changed')
   }, 60000)
 
   it('blocks a denied site and does not ask again', async () => {
