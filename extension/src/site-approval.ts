@@ -241,9 +241,11 @@ async function askForAction(question: SiteQuestion, target: string): Promise<App
   const waited = new Promise<'waiting'>((resolve) => {
     timer = setTimeout(() => resolve('waiting'), ACTION_WAIT_MS)
   })
-  const answer = await Promise.race([ask(question), waited])
+  // Questions stay after a timeout, so limit how many an agent can queue
+  const full = pendingAnswers.size >= 3 && !pendingAnswers.has(JSON.stringify(question))
+  const answer = full ? 'waiting' : await Promise.race([ask(question), waited])
   clearTimeout(timer)
-  if (answer === 'waiting') throw new Error(waitingMessage(target))
+  if (answer === 'waiting') throw new Error(waitingMessage(full ? 'other sites' : target))
   return answer
 }
 
