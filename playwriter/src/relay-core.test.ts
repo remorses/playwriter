@@ -158,6 +158,53 @@ describe('Relay Core Tests', () => {
     await page.close()
   }, 60000)
 
+  it('keeps browser download events inside the owning session', async () => {
+    const owner = await createCliSession()
+    const other = await createCliSession()
+    const observer = new WebSocket(getCdpUrl({ port: TEST_PORT, sessionId: other }))
+    const events: string[] = []
+    observer.on('message', (data) => {
+      const { method } = JSON.parse(data.toString())
+      if (method?.includes('download')) events.push(method)
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        observer.once('open', resolve)
+        observer.once('error', reject)
+      })
+      const result = await executeCli({
+        sessionId: owner,
+        code: js`
+        const p = await context.newPage()
+        const started = p.waitForEvent('download')
+        await p.evaluate(() => {
+          const a = document.createElement('a')
+          a.href = URL.createObjectURL(new Blob(['private']))
+          a.download = 'private-test.txt'
+          a.click()
+        })
+        const download = await started
+        await download.failure()
+        await p.close()
+        return download.suggestedFilename()
+      `,
+      })
+      expect(result.text).toContain('[return value] private-test.txt')
+      // A response on the observer socket guarantees all preceding events have arrived.
+      await new Promise<void>((resolve) => {
+        observer.on('message', (data) => {
+          if (JSON.parse(data.toString()).id === 1) resolve()
+        })
+        observer.send(JSON.stringify({ id: 1, method: 'Target.getTargets' }))
+      })
+      expect(events).toEqual([])
+    } finally {
+      observer.close()
+      await deleteCliSession(owner)
+      await deleteCliSession(other)
+    }
+  })
+
   it('should emit download events for both Browser and Page domains in extension mode', async () => {
     const browserContext = getBrowserContext()
     const serviceWorker = await getExtensionServiceWorker(browserContext)

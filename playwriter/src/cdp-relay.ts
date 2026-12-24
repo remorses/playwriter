@@ -395,7 +395,9 @@ export async function startPlayWriterCDPRelayServer({
     clientId,
     source = 'extension',
     extensionId,
+    eventTarget,
   }: {
+    eventTarget?: relayState.ConnectedTarget
     message: CDPResponseBase | CDPEventBase
     clientId?: string
     source?: 'extension' | 'server'
@@ -453,7 +455,9 @@ export async function startPlayWriterCDPRelayServer({
           continue
         }
         const connectedTargets = client.extensionId ? extensions.get(client.extensionId)?.connectedTargets : undefined
-        const target = 'method' in message && connectedTargets ? findEventTarget({ message, connectedTargets }) : undefined
+        const target = eventTarget ?? ('method' in message && connectedTargets
+          ? findEventTarget({ message, connectedTargets })
+          : undefined)
         if (target && !canClientSeeTarget({ client, target })) {
           continue
         }
@@ -820,34 +824,6 @@ export async function startPlayWriterCDPRelayServer({
       .map((target) => {
         return target.sessionId
       })
-  }
-
-  function maybeEmitBrowserDownloadCompatEvent({
-    method,
-    params,
-    extensionId,
-  }: {
-    method: string
-    params: unknown
-    extensionId: string
-  }): void {
-    const browserEventMethod =
-      method === 'Page.downloadWillBegin'
-        ? 'Browser.downloadWillBegin'
-        : method === 'Page.downloadProgress'
-          ? 'Browser.downloadProgress'
-          : null
-    if (!browserEventMethod) {
-      return
-    }
-    sendToPlaywright({
-      message: {
-        method: browserEventMethod,
-        params,
-      } as CDPEventBase,
-      source: 'server',
-      extensionId,
-    })
   }
 
   async function applyDownloadBehaviorToTargets({
@@ -2507,7 +2483,20 @@ export async function startPlayWriterCDPRelayServer({
             trackRuntimeEvent({ extensionId: connectionId, event: cdpEvent })
             emitter.emit('cdp:event', { event: cdpEvent, sessionId })
 
-            maybeEmitBrowserDownloadCompatEvent({ method, params, extensionId: connectionId })
+            if (method === 'Page.downloadWillBegin' || method === 'Page.downloadProgress') {
+              // Browser events omit sessionId. Keep the originating tab for the same visibility check as Page events.
+              const eventTarget = sessionId && ext.connectedTargets.get(sessionId)
+              if (!eventTarget) return
+              sendToPlaywright({
+                extensionId: connectionId,
+                eventTarget,
+                source: 'server',
+                message: {
+                  method: method === 'Page.downloadWillBegin' ? 'Browser.downloadWillBegin' : 'Browser.downloadProgress',
+                  params,
+                } as CDPEventBase,
+              })
+            }
 
             if (method === 'Target.attachedToTarget') {
               const targetParams = params!
