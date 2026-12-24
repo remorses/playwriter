@@ -82,3 +82,91 @@ describe('Editor.edit', () => {
     expect(written[CSS_URL]).toBeUndefined()
   })
 })
+
+describe('Editor inline sources', () => {
+  const PAGE_URL = 'https://example.com/'
+
+  function createPageEditor() {
+    const listeners = new Map<string, Array<(params: any) => void>>()
+    const sources: Record<string, string> = {}
+    const emit = (event: string, params: unknown) => {
+      for (const listener of listeners.get(event) ?? []) {
+        listener(params)
+      }
+    }
+    const cdp = {
+      on(event: string, listener: (params: any) => void) {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener])
+        return cdp
+      },
+      off(event: string, listener: (params: any) => void) {
+        listeners.set(
+          event,
+          (listeners.get(event) ?? []).filter((l) => l !== listener),
+        )
+        return cdp
+      },
+      async send(method: string, params?: any) {
+        switch (method) {
+          case 'Debugger.getScriptSource':
+            return { scriptSource: sources[params.scriptId] }
+          case 'CSS.getStyleSheetText':
+            return { text: sources[params.styleSheetId] }
+          default:
+            return {}
+        }
+      },
+    }
+    return {
+      editor: new Editor({ cdp: cdp as unknown as ICDPSession }),
+      navigate: (frame: { id: string; parentId?: string }) => emit('Page.frameNavigated', { frame }),
+      addScript(
+        scriptId: string,
+        source: string,
+        script: { url?: string; startColumn?: number; hasSourceURL?: boolean },
+      ) {
+        sources[scriptId] = source
+        emit('Debugger.scriptParsed', { scriptId, url: PAGE_URL, startLine: 0, startColumn: 0, ...script })
+      },
+      addStyle(styleSheetId: string, source: string) {
+        sources[styleSheetId] = source
+        emit('CSS.styleSheetAdded', { header: { styleSheetId, sourceURL: PAGE_URL, isInline: true } })
+      },
+    }
+  }
+
+  test('finds every inline script and style of a page', async () => {
+    const { editor, addScript, addStyle } = createPageEditor()
+    await editor.enable()
+    addScript('1', 'var a = "needle"', { startColumn: 20 })
+    addScript('2', 'var b = "needle"', { startColumn: 80 })
+    addScript('3', 'var c = "needle"', { url: 'named.js', startColumn: 140, hasSourceURL: true })
+    addScript('4', 'var d = "needle"', { url: 'https://example.com/app.js' })
+    addStyle('5', '.needle { color: red }')
+    addStyle('6', '.needle { color: blue }')
+
+    const matches = await editor.grep({ regex: /needle/ })
+
+    expect(matches.map((match) => match.url)).toEqual([
+      'inline://1',
+      'inline://2',
+      'named.js',
+      'https://example.com/app.js',
+      'inline-css://5',
+      'inline-css://6',
+    ])
+  })
+
+  test('drops the sources of the previous page when the main frame navigates', async () => {
+    const { editor, addScript, navigate } = createPageEditor()
+    await editor.enable()
+    addScript('1', 'var before', { startColumn: 20 })
+
+    navigate({ id: 'child', parentId: 'main' })
+    expect(await editor.list()).toEqual(['inline://1'])
+
+    navigate({ id: 'main' })
+    addScript('2', 'var after', { startColumn: 20 })
+    expect(await editor.list()).toEqual(['inline://2'])
+  })
+})

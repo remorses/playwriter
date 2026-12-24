@@ -66,7 +66,9 @@ export class Editor {
   private setupEventListeners() {
     this.cdp.on('Debugger.scriptParsed', (params) => {
       if (!params.url.startsWith('chrome') && !params.url.startsWith('devtools')) {
-        const url = params.url || `inline://${params.scriptId}`
+        // Chrome gives every inline script the URL of its document. Only inline scripts start past 0:0.
+        const isInline = !params.hasSourceURL && (params.startLine > 0 || params.startColumn > 0)
+        const url = params.url && !isInline ? params.url : `inline://${params.scriptId}`
         this.scripts.set(url, params.scriptId)
         this.sourceCache.delete(params.scriptId)
       }
@@ -77,10 +79,23 @@ export class Editor {
       if (header.sourceURL?.startsWith('chrome') || header.sourceURL?.startsWith('devtools')) {
         return
       }
-      const url = header.sourceURL || `inline-css://${header.styleSheetId}`
+      const isInline = header.isInline && !header.hasSourceURL
+      const url = header.sourceURL && !isInline ? header.sourceURL : `inline-css://${header.styleSheetId}`
       this.stylesheets.set(url, header.styleSheetId)
       this.sourceCache.delete(header.styleSheetId)
     })
+
+    this.cdp.on('Page.frameNavigated', ({ frame }) => {
+      if (!frame.parentId) {
+        this.clearResources()
+      }
+    })
+  }
+
+  private clearResources() {
+    this.scripts.clear()
+    this.stylesheets.clear()
+    this.sourceCache.clear()
   }
 
   /**
@@ -94,9 +109,8 @@ export class Editor {
     }
     await this.cdp.send('Debugger.disable')
     await this.cdp.send('CSS.disable')
-    this.scripts.clear()
-    this.stylesheets.clear()
-    this.sourceCache.clear()
+    await this.cdp.send('Page.enable')
+    this.clearResources()
     const resourcesReady = new Promise<void>((resolve) => {
       let timeout: ReturnType<typeof setTimeout>
       const listener = () => {
