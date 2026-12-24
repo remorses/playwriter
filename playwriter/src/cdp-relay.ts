@@ -1920,7 +1920,7 @@ export async function startPlayWriterCDPRelayServer({
       return next()
     },
     upgradeWebSocket((c) => {
-      const clientId = c.req.param('clientId') || 'default'
+      const clientId = c.req.param('clientId') || crypto.randomUUID()
       const url = new URL(c.req.url, 'http://localhost')
       const requestedExtensionId = url.searchParams.get('extensionId')
       const clientSessionId = url.searchParams.get('session') || undefined

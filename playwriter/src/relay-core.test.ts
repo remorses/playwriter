@@ -2144,6 +2144,17 @@ describe('Relay Core Tests', () => {
       first.close()
     }
   }, 60000)
+
+  it('should keep two clients of the plain CDP URL connected', async () => {
+    const first = await chromium.connectOverCDP(SERVER_URL)
+    try {
+      const second = await chromium.connectOverCDP(SERVER_URL)
+      expect([first.isConnected(), second.isConnected()]).toEqual([true, true])
+      await safeCloseCDPBrowser(second)
+    } finally {
+      await safeCloseCDPBrowser(first)
+    }
+  }, 30000)
 })
 
 describe('Relay extension timeouts', () => {
