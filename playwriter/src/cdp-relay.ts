@@ -1940,6 +1940,9 @@ export async function startPlayWriterCDPRelayServer({
         return client?.extensionId || null
       }
 
+      // A refused socket still gets onClose, where clientId can name another, healthy client.
+      let isAccepted = false
+
       return {
         async onOpen(_event, ws) {
           if (store.getState().playwrightClients.has(clientId)) {
@@ -1957,6 +1960,7 @@ export async function startPlayWriterCDPRelayServer({
             return
           }
 
+          isAccepted = true
           // Add client first so it can receive Target.attachedToTarget events
           store.setState((s) => {
             return relayState.addPlaywrightClient(s, {
@@ -2194,6 +2198,9 @@ export async function startPlayWriterCDPRelayServer({
         },
 
         onClose() {
+          if (!isAccepted) {
+            return
+          }
           releaseClientScreencasts(clientId)
           releaseClientRecordings(clientId)
           releaseClientRuntimes(clientId)

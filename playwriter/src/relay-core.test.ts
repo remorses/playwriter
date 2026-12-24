@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { chromium } from '@xmorse/playwright-core'
 import { getCDPSessionForPage } from './cdp-session.js'
 import { getCdpUrl } from './utils.js'
+import WebSocket from 'ws'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -2105,6 +2106,43 @@ describe('Relay Core Tests', () => {
     await deleteCliSession(otherId)
     await deleteCliSession(laterId)
     await server.close()
+  }, 60000)
+
+  it('keeps the first client connected when a duplicate client id is refused', async () => {
+    const url = `ws://127.0.0.1:${TEST_PORT}/cdp/test-duplicate-id`
+    const first = new WebSocket(url)
+    const getVersion = (id: number) => {
+      const reply = new Promise<{ id: number }>((resolve) => {
+        first.once('message', (data) => {
+          resolve(JSON.parse(data.toString()))
+        })
+        first.send(JSON.stringify({ id, method: 'Browser.getVersion' }))
+      })
+      return withTimeout({ promise: reply, timeoutMs: 5000, errorMessage: `No reply to request ${id}` })
+    }
+
+    try {
+      await new Promise((resolve, reject) => {
+        first.once('open', resolve)
+        first.once('error', reject)
+      })
+      expect((await getVersion(1)).id).toBe(1)
+
+      const second = new WebSocket(url)
+      const closeCode = await new Promise((resolve, reject) => {
+        second.once('close', resolve)
+        second.once('error', reject)
+      })
+      expect(closeCode).toBe(4004)
+      // Give the relay time to run its own close handler for the refused socket
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100)
+      })
+
+      expect((await getVersion(2)).id).toBe(2)
+    } finally {
+      first.close()
+    }
   }, 60000)
 
   it('should keep two clients of the plain CDP URL connected', async () => {
