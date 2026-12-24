@@ -176,6 +176,7 @@ const NOISY_LOG_EVENTS = new Set([
 ])
 
 export type RelayServer = {
+  disconnectExtensions(): void
   close(): void
   on<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]): void
   off<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]): void
@@ -473,6 +474,37 @@ export async function startPlayWriterCDPRelayServer({
       source: 'server',
       extensionId,
     })
+  }
+
+  function detachPage(extensionId: string, target: relayState.ConnectedTarget) {
+    sendToPlaywright({
+      extensionId,
+      source: 'server',
+      message: {
+        method: 'Target.detachedFromTarget',
+        params: { sessionId: target.sessionId, targetId: target.targetId },
+      } satisfies CDPEventFor<'Target.detachedFromTarget'>,
+    })
+  }
+
+  function replayTargets(client: relayState.PlaywrightClient) {
+    const extension = client.extensionId && store.getState().extensions.get(client.extensionId)
+    if (!extension) return
+    for (const target of extension.connectedTargets.values()) {
+      if (isRestrictedTarget(target.targetInfo) || !canClientSeeTarget({ client, target })) continue
+      sendToPlaywright({
+        clientId: client.id,
+        source: 'server',
+        message: {
+          method: 'Target.attachedToTarget',
+          params: {
+            sessionId: target.sessionId,
+            targetInfo: { ...target.targetInfo, attached: true },
+            waitingForDebugger: false,
+          },
+        } satisfies CDPEventFor<'Target.attachedToTarget'>,
+      })
+    }
   }
 
   // The tab an event belongs to: its session, or for root Target.* events the target in params.
@@ -2070,42 +2102,8 @@ export async function startPlayWriterCDPRelayServer({
             }
 
             if (method === 'Target.setAutoAttach' && !sessionId) {
-              // Re-read state after async routeCdpCommand — targets may have changed
-              const freshExt = store.getState().extensions.get(extensionConn.id)
-              const freshTargets = freshExt?.connectedTargets || new Map()
               const client = store.getState().playwrightClients.get(clientId)
-              for (const target of freshTargets.values()) {
-                // Skip restricted targets (extensions, chrome:// URLs, non-page types) and other sessions' tabs
-                if (isRestrictedTarget(target.targetInfo) || (client && !canClientSeeTarget({ client, target }))) {
-                  continue
-                }
-                const attachedPayload = {
-                  method: 'Target.attachedToTarget',
-                  params: {
-                    sessionId: target.sessionId,
-                    targetInfo: {
-                      ...target.targetInfo,
-                      attached: true,
-                    },
-                    waitingForDebugger: false,
-                  },
-                } satisfies CDPEventFor<'Target.attachedToTarget'>
-                if (!target.targetInfo.url) {
-                  logger?.error(
-                    pc.red('[Server] WARNING: Target.attachedToTarget sent with empty URL!'),
-                    JSON.stringify(attachedPayload),
-                  )
-                }
-                logger?.log(
-                  pc.magenta('[Server] Target.attachedToTarget full payload:'),
-                  JSON.stringify(attachedPayload),
-                )
-                sendToPlaywright({
-                  message: attachedPayload,
-                  clientId,
-                  source: 'server',
-                })
-              }
+              if (client?.extensionId === extensionConn.id) replayTargets(client)
             }
 
             if (method === 'Target.setDiscoverTargets' && params?.discover) {
@@ -2153,7 +2151,8 @@ export async function startPlayWriterCDPRelayServer({
                 const target = Array.from(freshTargets3.values()).find((t) => {
                   return t.targetId === attachRequestParams?.targetId
                 })
-                if (target) {
+                const client = store.getState().playwrightClients.get(clientId)
+                if (target && client?.extensionId === extensionConn.id && canClientSeeTarget({ client, target })) {
                   const attachedPayload = {
                     method: 'Target.attachedToTarget',
                     params: {
@@ -2588,6 +2587,15 @@ export async function startPlayWriterCDPRelayServer({
                 JSON.stringify({ method, params: targetParams, sessionId }),
               )
 
+              // Retire the old session before Playwright sees the same page ID again.
+              if (targetParams.targetInfo.type === 'page') {
+                for (const previous of currentExtState?.connectedTargets.values() ?? []) {
+                  if (previous.targetId !== targetParams.targetInfo.targetId || previous.sessionId === targetParams.sessionId) continue
+                  detachPage(connectionId, previous)
+                  store.setState((s) => relayState.removeTarget(s, { extensionId: connectionId, sessionId: previous.sessionId }))
+                }
+              }
+
               // Check if we already sent this target to clients (e.g., from Target.setAutoAttach response)
               const alreadyConnected = currentExtState?.connectedTargets.has(targetParams.sessionId) ?? false
 
@@ -2874,7 +2882,13 @@ export async function startPlayWriterCDPRelayServer({
               nativeRecordings.delete(key)
             })
 
-          if (successorExtension) {
+          if (successorExtension && closingExtension) {
+            const clients = [...currentRelayState.playwrightClients.values()].filter(client => client.extensionId === connectionId)
+            // Detach while the old ownership records are still available to the broadcast filter.
+            for (const target of closingExtension.connectedTargets.values()) {
+              if (target.targetInfo.type !== 'page') continue
+              detachPage(connectionId, target)
+            }
             logger?.log(
               pc.yellow(
                 `Rebinding clients from ${connectionId} to ${successorExtension.id} (stableKey: ${successorExtension.stableKey})`,
@@ -2886,6 +2900,10 @@ export async function startPlayWriterCDPRelayServer({
                 toExtensionId: successorExtension.id,
               })
             })
+            for (const { id } of clients) {
+              const client = store.getState().playwrightClients.get(id)
+              if (client) replayTargets(client)
+            }
           }
 
           // Close playwright clients bound to this extension when no successor exists.
@@ -4256,6 +4274,11 @@ export async function startPlayWriterCDPRelayServer({
   }, 60_000)
 
   const relayServer: RelayServer = {
+    disconnectExtensions() {
+      for (const ext of store.getState().extensions.values()) {
+        ext.ws?.close(1000, 'Extension disconnected')
+      }
+    },
     close() {
       const { extensions, playwrightClients } = store.getState()
 

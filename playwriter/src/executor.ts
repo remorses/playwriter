@@ -656,6 +656,7 @@ export function searchSnapshot({ snapshot, search }: { snapshot: string; search:
 }
 
 export class PlaywrightExecutor {
+  private static readonly RECONNECT_WINDOW_MS = 10_000
   private isConnected = false
   private browser: Browser | null = null
   private context: BrowserContext | null = null
@@ -685,6 +686,8 @@ export class PlaywrightExecutor {
   private navigatedPages: Set<Page> | null = null
   /** Total page.waitForTimeout() ms in the running execute script. */
   private fixedWaitMs = 0
+  private closedPages = new WeakMap<Page, 'pending' | 'reported'>()
+  private disconnectedAt = 0
   private suppressPageCloseWarnings = false
   private operationTail: Promise<void> = Promise.resolve()
   /** Queued or running operations. Used with lastActivityAt for idle cleanup. */
@@ -875,6 +878,8 @@ export class PlaywrightExecutor {
 
   private clearExecutionState() {
     this.userState = {}
+    this.disconnectedAt = 0
+    this.closedPages = new WeakMap()
     this.browserLogs = new Map()
     this.pageLogCursor = new Map()
     this.lastSnapshots = new WeakMap()
@@ -1058,18 +1063,42 @@ export class PlaywrightExecutor {
 
   private setupPageCloseDetection(page: Page) {
     page.on('close', () => {
-      const stateKeysForClosedPage = this.stateKeysForPage(page)
-      if (!this.isConnected || this.suppressPageCloseWarnings || stateKeysForClosedPage.length === 0) {
-        return
-      }
-
-      const stateKeyLabel = stateKeysForClosedPage.map((key) => `state.${key}`).join(', ')
-      const closedUrl = page.url() || 'unknown'
-      this.enqueueWarning(
-        `Page closed (url: ${closedUrl}) for ${stateKeyLabel}. ` +
-          `Assign a new open page to ${stateKeyLabel} before reusing it, e.g. ${stateKeyLabel.split(', ')[0]} = await context.newPage().`,
-      )
+      if (!this.suppressPageCloseWarnings) this.closedPages.set(page, 'pending')
     })
+  }
+
+  // Chrome keeps the target ID when the debugger reconnects. Only consider pages visible to this session.
+  private async restoreStatePages(context: BrowserContext, wait: boolean) {
+    const closed = new Set<Page>()
+    for (const { value } of Object.values(Object.getOwnPropertyDescriptors(this.userState))) {
+      if (this.closedPages.has(value)) closed.add(value)
+    }
+    const deadline = this.disconnectedAt + PlaywrightExecutor.RECONNECT_WINDOW_MS
+    for (const page of closed) {
+      const targetId = page.targetId()
+      const matches = (candidate: Page) =>
+        Boolean(targetId) && !candidate.isClosed() && candidate.targetId() === targetId
+      let replacement = context.pages().find(matches)
+      if (!replacement && wait && this.closedPages.get(page) === 'pending' && targetId && deadline > Date.now()) {
+        replacement = await context
+          .waitForEvent('page', { predicate: matches, timeout: Math.max(1, deadline - Date.now()) })
+          .catch(() => undefined)
+      }
+      const keys = this.stateKeysForPage(page)
+      if (!keys.length) continue
+      const label = keys.map((key) => 'state.' + key).join(', ')
+      if (replacement) {
+        for (const key of keys) this.userState[key] = replacement
+        this.enqueueWarning('Restored ' + label + ' to the same tab after reconnecting.')
+        continue
+      }
+      if ((!wait && !this.isConnected) || this.closedPages.get(page) === 'reported') continue
+      this.enqueueWarning(
+        `Page closed (url: ${page.url() || 'unknown'}) for ${label}. ` +
+          `Assign a new open page to ${label} before reusing it, e.g. state.${keys[0]} = await context.newPage().`,
+      )
+      this.closedPages.set(page, 'reported')
+    }
   }
 
   private setupNewPageLogging(page: Page) {
@@ -1273,7 +1302,7 @@ export class PlaywrightExecutor {
     }
   }
 
-  /** Remote dials drop and retry; wait instead of showing the local-extension error. */
+  /** Let the extension reconnect after its transport drops. */
   private async requireConnectedExtension(): Promise<{
     connected: boolean
     activeTargets: number
@@ -1281,7 +1310,7 @@ export class PlaywrightExecutor {
   }> {
     let status = await this.checkExtensionStatus()
     const remote = isRemoteExtensionKey(this.cdpConfig.extensionId || '')
-    if (!status.connected && remote) {
+    if (!status.connected && (remote || Date.now() - this.disconnectedAt < PlaywrightExecutor.RECONNECT_WINDOW_MS)) {
       const deadline = Date.now() + 8000
       while (!status.connected && Date.now() < deadline) {
         await sleep(200)
@@ -1358,6 +1387,7 @@ export class PlaywrightExecutor {
     const browser = await chromium.connectOverCDP(cdpUrl)
 
     browser.on('disconnected', () => {
+      this.disconnectedAt = Date.now()
       this.logger.log('Browser disconnected, clearing connection state')
       this.clearConnectionState()
     })
@@ -1627,6 +1657,8 @@ export class PlaywrightExecutor {
 
       const { context } = await this.ensureConnection()
 
+      await this.restoreStatePages(context, true)
+      this.disconnectedAt = 0
       this.logger.log('Executing code:', code)
 
       const customConsole = {
@@ -2321,6 +2353,7 @@ export class PlaywrightExecutor {
             `Reuse one tab and load pages one at a time, at most ${MAX_TABS_PER_SITE} tabs per site.`,
         )
       }
+      await this.restoreStatePages(context, false)
       await this.reportBotChallenges({ pages: this.navigatedPages, deadline: challengeDeadline(), signal })
       const responseText = boundExecuteOutput({
         before: this.flushOutputForScope(outputScope) + formatConsoleLogs({ logs: consoleLogs }),
@@ -2365,6 +2398,7 @@ export class PlaywrightExecutor {
       }
 
       const logsText = formatConsoleLogs({ logs: consoleLogs, title: 'Console output (before error)' })
+      if (this.context) await this.restoreStatePages(this.context, false)
       const outputText = this.flushOutputForScope(outputScope)
 
       // Cloud sessions: disconnection errors mean the VM expired or was destroyed.
@@ -2381,6 +2415,7 @@ export class PlaywrightExecutor {
         if (/net::ERR_/i.test(message)) {
           return '\n\n[HINT: Navigation failed. Check page.url() and the network error before retrying. Do not reset the session or replay a script that may have submitted a form or changed data.]'
         }
+        if (this.disconnectedAt) return '\n\n[HINT: Chrome disconnected. Check the tab on the next call before repeating any action. Do not reset the session.]'
         if (isTimeoutError) return ''
         if (this.cloudSession && isDisconnect) {
           return `\n\n[Cloud browser expired or disconnected. Create a new session with: playwriter session new --browser cloud]`
