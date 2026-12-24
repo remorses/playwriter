@@ -58,6 +58,7 @@ export declare class Editor {
         cdp: ICDPSession;
     });
     private setupEventListeners;
+    private clearResources;
     /**
      * Enables the editor. Must be called before other methods.
      * Scripts are collected from Debugger.scriptParsed events.

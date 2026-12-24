@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.17.0
+
+1. **Take turns on a shared tab.** Use `await using connection = await connectViaExtension({ sessionName: 'shop', idleTimeoutMs: 60_000, exclusive: true })`. Waiting processes report who holds the session. Pass `signal: AbortSignal.timeout(30_000)` to limit the wait.
+2. **Patchright sessions now use Playwright 1.66.1.** Evaluation runs in the main world by default. To use the isolated world, replace the old boolean argument with `await page.evaluate(() => document.title, undefined, { isolatedContext: true })`.
+3. **Relay logs omit scripts, typed text and page content by default.** CDP logs default to 32 KiB per entry and 10 MiB per file. Start the relay with `PLAYWRITER_LOG=off` to disable logs or `PLAYWRITER_LOG=full` to include sensitive payloads. [#167](https://github.com/remorses/playwriter/issues/167)
+4. Private tabs no longer send download URLs, filenames or progress to other sessions.
+5. After an extension reconnect, `state` recovers top-level pages by Chrome target ID, even when tabs share a URL. Check the page before retrying an interrupted action. Restarting the relay still ends the session.
+6. Tabs with `idleTimeoutMs` now close after disconnects, reconnects and interrupted launches. Popups you opened yourself stay open.
+7. Multiple clients can connect to `http://127.0.0.1:19988` at once. Refusing a duplicate client ID leaves the first connection working. Thanks @ReeceHarding for #169 and #170.
+8. `waitForHandoff()` returns when navigation replaces the document. Check the destination to confirm that sign-in succeeded.
+9. `createEditor` lists every inline script and style separately and drops old sources on navigation. `getCleanHTML` preserves line breaks and empty table cells. Thanks @inj-src for #171 and #163.
+10. Global installs resolve the Hono server peer dependency. Thanks @vichzp for #165.
+11. The skill shows how to type sandbox helpers with `import type { BrowserTab, Page } from 'playwriter'` and when to use `patchright: true` for signed-in sites.
+
 ## 0.16.0
 
 1. **Find an open Chrome tab without attaching to every tab.** Use `const tabs = await listAllTabs()`, then `await tab.page()` to attach or `await tab.close()` to close it. The SDK exports `listAllTabs({ context })`. Requires extension 0.0.181. Other sessions’ private tabs stay hidden. Remote control does not support this feature.
