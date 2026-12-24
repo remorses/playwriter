@@ -348,18 +348,17 @@ describe('Relay Core Tests', () => {
     `)
   }, 120000)
 
-  it('should ignore duplicate dialog dismissals from multiple CDP clients', async () => {
+  it('should ignore duplicate dialog dismissals from multiple CDP clients', async ({ onTestFinished }) => {
     const browserContext = getBrowserContext()
     const serviceWorker = await getExtensionServiceWorker(browserContext)
-    const logFilePath = `${process.cwd()}/relay-server.log`
-    const logLineCountBefore = fs.existsSync(logFilePath)
-      ? fs
-          .readFileSync(logFilePath, 'utf-8')
-          .split('\n')
-          .filter((line) => {
-            return line.trim().length > 0
-          }).length
-      : 0
+    let rejections = 0
+    const onRejection = () => {
+      rejections++
+    }
+    let dismissals = 0
+    const onCommand = ({ command }: { command: { method: string } }) => {
+      if (command.method === 'Page.handleJavaScriptDialog') dismissals++
+    }
 
     const server = await createSimpleServer({
       routes: {
@@ -381,6 +380,13 @@ describe('Relay Core Tests', () => {
     let browserA: Awaited<ReturnType<typeof chromium.connectOverCDP>> | null = null
     let browserB: Awaited<ReturnType<typeof chromium.connectOverCDP>> | null = null
 
+    const relay = testCtx!.relayServer
+    process.on('unhandledRejection', onRejection)
+    relay.on('cdp:command', onCommand)
+    onTestFinished(() => {
+      process.off('unhandledRejection', onRejection)
+      relay.off('cdp:command', onCommand)
+    })
     try {
       await page.goto(server.baseUrl, { waitUntil: 'domcontentloaded' })
       await page.bringToFront()
@@ -434,10 +440,6 @@ describe('Relay Core Tests', () => {
       })
 
       expect(secondClientResult).toBe(4)
-
-      await new Promise((r) => {
-        setTimeout(r, 200)
-      })
     } finally {
       if (browserA) {
         await safeCloseCDPBrowser(browserA)
@@ -449,19 +451,8 @@ describe('Relay Core Tests', () => {
       await server.close()
     }
 
-    const logLinesAfter = fs
-      .readFileSync(logFilePath, 'utf-8')
-      .split('\n')
-      .filter((line) => {
-        return line.trim().length > 0
-      })
-      .slice(logLineCountBefore)
-
-    const unexpectedRelayCrashes = logLinesAfter.filter((line) => {
-      return line.includes('Unhandled Rejection:')
-    })
-
-    expect(unexpectedRelayCrashes).toEqual([])
+    expect(dismissals).toBeGreaterThanOrEqual(2)
+    expect(rejections).toBe(0)
   }, 60000)
 
   it('keeps an in-flight evaluate and handles alive when a second CDP client connects', async () => {
