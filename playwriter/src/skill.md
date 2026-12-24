@@ -486,6 +486,18 @@ export async function saveTitle({ page, outputPath }) {
 }
 ```
 
+TypeScript files work too. Type sandbox values with `import type` from `playwriter` (`Page`, `BrowserContext`, `BrowserTab`); it is erased at runtime:
+
+```ts
+// scripts/find-tab.ts
+import type { BrowserTab, Page } from 'playwriter'
+
+export async function findTab({ listAllTabs, origin }: { listAllTabs: () => Promise<BrowserTab[]>; origin: string }): Promise<Page | undefined> {
+  const tab = (await listAllTabs()).find((t) => t.url.startsWith(`${origin}/`))
+  return await tab?.page()
+}
+```
+
 **Security:** Modules loaded with `import()` run with normal Node.js permissions. Only import code you trust. Use sandboxed `require` or `importModule` when you need restricted built-ins and scoped filesystem writes.
 
 **Important:** `state` is **session-isolated**. Tabs your session opens are visible only to your session; tabs the user enabled are shared. See "working with pages".
