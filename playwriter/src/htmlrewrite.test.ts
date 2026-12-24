@@ -7837,6 +7837,45 @@ test('removes empty elements', async () => {
   `)
 })
 
+test('keeps line breaks between text', async () => {
+  const result = await formatHtmlForPrompt({ html: '<address>12 Main St<br>Springfield</address>' })
+
+  expect(result).toMatchInlineSnapshot(`
+    "<address>12 Main St
+     <br>Springfield
+    </address>
+    "
+  `)
+})
+
+test('keeps empty table cells so columns stay aligned', async () => {
+  const html = `
+    <table>
+      <tr><th></th><th>Phone</th><th>City</th></tr>
+      <tr><td>Alice</td><td></td><td>Paris</td></tr>
+      <tr><td></td><td></td><td></td></tr>
+    </table>
+  `
+  const result = await formatHtmlForPrompt({ html })
+
+  // Rows where every cell is empty are still removed
+  expect(result).toMatchInlineSnapshot(`
+    "<table>
+     <tr>
+      <th></th>
+      <th>Phone</th>
+      <th>City</th>
+     </tr>
+     <tr>
+      <td>Alice</td>
+      <td></td>
+      <td>Paris</td>
+     </tr>
+    </table>
+    "
+  `)
+})
+
 test('keeps empty elements that have attributes', async () => {
   const html = `
     <div>

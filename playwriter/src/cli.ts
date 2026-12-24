@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { logMode } from './utils.js'
+import { isCdpLogEnabled } from './cdp-log.js'
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -1078,8 +1080,8 @@ cli
     console.log(`  Host: ${options.host}`)
     console.log(`  Port: ${RELAY_PORT}`)
     console.log(`  Token: ${token ? '(configured)' : '(none)'}`)
-    console.log(`  Logs: ${logger.logFilePath}`)
-    console.log(`  CDP Logs: ${LOG_CDP_FILE_PATH}`)
+    if (logMode() === 'full') console.log(`  Logs: ${logger.logFilePath}`)
+    if (isCdpLogEnabled()) console.log(`  CDP Logs: ${LOG_CDP_FILE_PATH}`)
     console.log('')
     console.log(`CDP endpoint: http://${options.host}:${RELAY_PORT}${token ? '?token=<token>' : ''}`)
     console.log('')
@@ -1399,9 +1401,10 @@ cli
   })
 
 cli.command('logfile', 'Print the path to the relay server log file').action(() => {
+  console.log("Relay text and CDP payloads require PLAYWRITER_LOG=full at relay startup. Old files may remain.")
   console.log(`relay: ${LOG_FILE_PATH}`)
   console.log(`relay (previous run): ${LOG_FILE_PATH}.1`)
-  console.log(`cdp: ${LOG_CDP_FILE_PATH}`)
+  if (isCdpLogEnabled()) console.log(`cdp: ${LOG_CDP_FILE_PATH}`)
 })
 
 cli.command('skill', 'Print the full playwriter usage instructions').action(() => {

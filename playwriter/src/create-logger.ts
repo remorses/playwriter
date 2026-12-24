@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import util from 'node:util'
 import stripAnsi from 'strip-ansi'
-import { LOG_FILE_PATH, PRIVATE_FILE_MODE, preparePrivateLogFile, redactRemoteControlSecrets } from './utils.js'
+import { logMode, LOG_FILE_PATH, PRIVATE_FILE_MODE, preparePrivateLogFile, redactRemoteControlSecrets } from './utils.js'
 
 export type Logger = {
   log(...args: unknown[]): Promise<void>
@@ -28,8 +28,12 @@ function rotateLogFile(filePath: string) {
   }
 }
 
-export function createFileLogger({ logFilePath }: { logFilePath?: string } = {}): Logger {
+export function createFileLogger({ logFilePath, mode = logMode() }: { logFilePath?: string; mode?: 'outline' | 'off' | 'full' } = {}): Logger {
   const resolvedLogFilePath = logFilePath || LOG_FILE_PATH
+  if (mode !== 'full') {
+    const ignore = async () => {}
+    return { log: ignore, error: ignore, flush: ignore, flushSync: ignore, logFilePath: resolvedLogFilePath }
+  }
   // Keep the previous run's log: the CLI restarts a crashed relay, and the crash line must survive.
   rotateLogFile(resolvedLogFilePath)
   preparePrivateLogFile(resolvedLogFilePath)

@@ -971,6 +971,66 @@ describe('Session tab groups', () => {
     await executeCli({ sessionId: otherSessionId, code: js`await state.page.close()` })
   }, 60000)
 
+  it('restores references by target ID after the extension disconnects, with identical URLs in two sessions', async () => {
+    const relay = testCtx!.relayServer
+    const sessions = new Map<string, string>()
+    for (const title of ['one', 'two']) {
+      const response = await fetch(SERVER_URL + '/cli/session/new', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: '{}',
+      })
+      const { id } = (await response.json()) as { id: string }
+      const opened = await executeCli({
+        sessionId: id,
+        code: js`
+        state.page = await context.newPage()
+        state.alias = state.page
+        state.id = state.page.targetId()
+        await state.page.evaluate(t => document.title = t, '${title}')
+        return state.id
+      `,
+      })
+      expect(opened.isError, opened.text).toBeFalsy()
+      sessions.set(id, title)
+    }
+    // Drop the transport during a real page operation, then execute again before Chrome reattaches.
+    const [first] = sessions.keys()
+    const onCommand = ({ command }: { command: { method: string; params?: unknown } }) => {
+      if (command.method !== 'Runtime.callFunctionOn' || !JSON.stringify(command.params)?.includes('pendingDuringDrop')) return
+      relay.off('cdp:command', onCommand)
+      relay.disconnectExtensions()
+    }
+    relay.on('cdp:command', onCommand)
+    const interrupted = await executeCli({
+      sessionId: first,
+      code: js`await state.page.evaluate(() => new Promise(function pendingDuringDrop() {}))`,
+    })
+    expect(interrupted.isError).toBe(true)
+    expect(interrupted.text).not.toContain('context.newPage()')
+    expect(interrupted.text).not.toContain('call reset')
+    expect(interrupted.text).toContain('Do not reset')
+    for (const [sessionId, title] of sessions) {
+      const result = await executeCli({
+        sessionId,
+        code: js`
+        const titles = await Promise.all(context.pages().map(p => p.title()))
+        return JSON.stringify([state.page === state.alias, state.id === state.page.targetId(), await state.page.title(), titles.filter(Boolean)])
+      `,
+      })
+      expect(result.isError, result.text).toBeFalsy()
+      expect(result.text).toContain(JSON.stringify([true, true, title, [title]]))
+    }
+    for (const sessionId of sessions.keys()) {
+      await executeCli({ sessionId, code: 'await state.page.close()' })
+      await fetch(SERVER_URL + '/cli/session/delete', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ sessionId }),
+      })
+    }
+  })
+
   it('a session sees only its own tabs and popups plus toggled tabs, also after reconnecting', async () => {
     const newSession = async () => {
       const response = await fetch(`${SERVER_URL}/cli/session/new`, {

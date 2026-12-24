@@ -3,6 +3,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { chromium } from '@xmorse/playwright-core'
 import { getCDPSessionForPage } from './cdp-session.js'
 import { getCdpUrl } from './utils.js'
+import WebSocket from 'ws'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -156,6 +157,53 @@ describe('Relay Core Tests', () => {
     await cdpSession.detach()
     await page.close()
   }, 60000)
+
+  it('keeps browser download events inside the owning session', async () => {
+    const owner = await createCliSession()
+    const other = await createCliSession()
+    const observer = new WebSocket(getCdpUrl({ port: TEST_PORT, sessionId: other }))
+    const events: string[] = []
+    observer.on('message', (data) => {
+      const { method } = JSON.parse(data.toString())
+      if (method?.includes('download')) events.push(method)
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        observer.once('open', resolve)
+        observer.once('error', reject)
+      })
+      const result = await executeCli({
+        sessionId: owner,
+        code: js`
+        const p = await context.newPage()
+        const started = p.waitForEvent('download')
+        await p.evaluate(() => {
+          const a = document.createElement('a')
+          a.href = URL.createObjectURL(new Blob(['private']))
+          a.download = 'private-test.txt'
+          a.click()
+        })
+        const download = await started
+        await download.failure()
+        await p.close()
+        return download.suggestedFilename()
+      `,
+      })
+      expect(result.text).toContain('[return value] private-test.txt')
+      // A response on the observer socket guarantees all preceding events have arrived.
+      await new Promise<void>((resolve) => {
+        observer.on('message', (data) => {
+          if (JSON.parse(data.toString()).id === 1) resolve()
+        })
+        observer.send(JSON.stringify({ id: 1, method: 'Target.getTargets' }))
+      })
+      expect(events).toEqual([])
+    } finally {
+      observer.close()
+      await deleteCliSession(owner)
+      await deleteCliSession(other)
+    }
+  })
 
   it('should emit download events for both Browser and Page domains in extension mode', async () => {
     const browserContext = getBrowserContext()
@@ -2106,6 +2154,54 @@ describe('Relay Core Tests', () => {
     await deleteCliSession(laterId)
     await server.close()
   }, 60000)
+
+  it('keeps the first client connected when a duplicate client id is refused', async () => {
+    const url = `ws://127.0.0.1:${TEST_PORT}/cdp/test-duplicate-id`
+    const first = new WebSocket(url)
+    const getVersion = (id: number) => {
+      const reply = new Promise<{ id: number }>((resolve) => {
+        first.once('message', (data) => {
+          resolve(JSON.parse(data.toString()))
+        })
+        first.send(JSON.stringify({ id, method: 'Browser.getVersion' }))
+      })
+      return withTimeout({ promise: reply, timeoutMs: 5000, errorMessage: `No reply to request ${id}` })
+    }
+
+    try {
+      await new Promise((resolve, reject) => {
+        first.once('open', resolve)
+        first.once('error', reject)
+      })
+      expect((await getVersion(1)).id).toBe(1)
+
+      const second = new WebSocket(url)
+      const closeCode = await new Promise((resolve, reject) => {
+        second.once('close', resolve)
+        second.once('error', reject)
+      })
+      expect(closeCode).toBe(4004)
+      // Give the relay time to run its own close handler for the refused socket
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100)
+      })
+
+      expect((await getVersion(2)).id).toBe(2)
+    } finally {
+      first.close()
+    }
+  }, 60000)
+
+  it('should keep two clients of the plain CDP URL connected', async () => {
+    const first = await chromium.connectOverCDP(SERVER_URL)
+    try {
+      const second = await chromium.connectOverCDP(SERVER_URL)
+      expect([first.isConnected(), second.isConnected()]).toEqual([true, true])
+      await safeCloseCDPBrowser(second)
+    } finally {
+      await safeCloseCDPBrowser(first)
+    }
+  }, 30000)
 })
 
 describe('Relay extension timeouts', () => {
