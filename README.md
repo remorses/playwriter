@@ -418,7 +418,7 @@ playwriter logfile  # prints the log file path
 # typically: ~/.playwriter/relay-server.log
 ```
 
-The relay log contains extension, MCP and WebSocket server logs. A separate CDP JSONL log is also created alongside it (see `playwriter logfile`). Both are recreated on each server start.
+By default, the relay writes only CDP method names, numeric IDs, directions and timestamps. Set `PLAYWRITER_LOG=off` to disable logs, or `PLAYWRITER_CDP_LOG=0` to disable CDP logs. To debug, start the relay with `PLAYWRITER_LOG=full`. This enables the text log and CDP payloads, which can include passwords, scripts and page contents. Old files can remain after logging is disabled. CDP limits are 32 KiB per line and 10 MiB per file (`PLAYWRITER_CDP_LOG_MAX_ENTRY_BYTES` and `PLAYWRITER_CDP_LOG_MAX_BYTES`).
 
 Example: summarize CDP traffic counts by direction + method:
 

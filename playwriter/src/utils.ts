@@ -132,3 +132,9 @@ export const VERSION = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8')).ver
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
+
+// Only explicit opt-in permits free-form messages and CDP payloads.
+export function logMode(): 'full' | 'off' | 'outline' {
+  const mode = process.env.PLAYWRITER_LOG
+  return mode === 'full' || mode === 'off' ? mode : 'outline'
+}
