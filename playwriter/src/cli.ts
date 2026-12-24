@@ -41,7 +41,18 @@ import {
   resetSession,
   updateSession,
 } from './relay-sessions.js'
-import { getCloudClient, loadCloudAuth, saveCloudAuth, CloudClient, buildLiveUrl } from './cloud-client.js'
+import {
+  getCloudClient,
+  loadCloudAuth,
+  saveCloudAuth,
+  CloudClient,
+  buildLiveUrl,
+  buildDeviceVerificationUrl,
+  pollDeviceToken,
+  DEVICE_CLIENT_ID,
+  DEFAULT_DEVICE_POLL_INTERVAL_SECONDS,
+  DEFAULT_DEVICE_EXPIRES_IN_SECONDS,
+} from './cloud-client.js'
 import { printTelemetryNoticeOnce } from './telemetry.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -1165,54 +1176,83 @@ cli
       // ── DAEMON: poll until user approves in browser ──
       // Logs are visible to the parent when started with attach: true.
       const deviceCode = ctx.process.env.PLAYWRITER_DEVICE_CODE!
-      const pollInterval = Number(ctx.process.env.PLAYWRITER_POLL_INTERVAL || 5) * 1000
-      const expiresIn = Number(ctx.process.env.PLAYWRITER_DEVICE_EXPIRES_IN || 300)
-      const deadline = Date.now() + expiresIn * 1000
+      const parsedInterval = Number(ctx.process.env.PLAYWRITER_POLL_INTERVAL)
+      const pollIntervalSeconds =
+        Number.isFinite(parsedInterval) && parsedInterval > 0
+          ? parsedInterval
+          : DEFAULT_DEVICE_POLL_INTERVAL_SECONDS
+      const parsedExpiresIn = Number(ctx.process.env.PLAYWRITER_DEVICE_EXPIRES_IN)
+      const expiresInSeconds =
+        Number.isFinite(parsedExpiresIn) && parsedExpiresIn > 0
+          ? parsedExpiresIn
+          : DEFAULT_DEVICE_EXPIRES_IN_SECONDS
 
-      while (Date.now() < deadline) {
-        await new Promise((r) => { setTimeout(r, pollInterval) })
-        const { data: tokenData, error: pollError } = await client.device.token({
-          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-          device_code: deviceCode,
-          client_id: 'playwriter-cli',
-        })
-        if (tokenData?.access_token) {
-          saveCloudAuth({ token: tokenData.access_token, baseUrl })
-          return // daemon exits, PID file is cleaned up
-        }
-        if (pollError?.error === 'authorization_pending' || pollError?.error === 'slow_down') continue
-        if (pollError) {
-          ctx.console.error(`Device authorization failed: ${pollError.error_description || pollError.error}`)
-          ctx.process.exit(1)
-          return
-        }
+      const result = await pollDeviceToken({
+        deviceCode,
+        initialIntervalMs: pollIntervalSeconds * 1000,
+        expiresInMs: expiresInSeconds * 1000,
+        requestToken: (code) => {
+          return client.device.token({
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+            device_code: code,
+            client_id: DEVICE_CLIENT_ID,
+          })
+        },
+      })
+      if (result.ok) {
+        saveCloudAuth({ token: result.accessToken, baseUrl })
+        return // daemon exits, PID file is cleaned up
       }
-      ctx.console.error('Device authorization timed out.')
+      ctx.console.error(
+        result.reason === 'timeout'
+          ? result.message
+          : `Device authorization failed: ${result.message}`,
+      )
       ctx.process.exit(1)
       return
     }
 
     // ── FOREGROUND CLIENT ──
     ctx.console.log('Requesting device authorization...')
-    const { data: deviceData, error: requestError } = await client.device.code({
-      client_id: 'playwriter-cli',
-    })
+    let deviceData: Awaited<ReturnType<typeof client.device.code>>['data']
+    let requestError: Awaited<ReturnType<typeof client.device.code>>['error']
+    try {
+      const res = await client.device.code({
+        client_id: DEVICE_CLIENT_ID,
+      })
+      deviceData = res.data
+      requestError = res.error
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause)
+      ctx.console.error(`Error: failed to request device code — ${detail}`)
+      ctx.process.exit(1)
+      return
+    }
     if (requestError || !deviceData) {
-      ctx.console.error(`Error: failed to request device code — ${requestError?.error_description || requestError?.error || 'unknown error'}`)
+      const detail =
+        requestError?.error_description ||
+        requestError?.error ||
+        requestError?.statusText ||
+        'unknown error'
+      ctx.console.error(`Error: failed to request device code — ${detail}`)
       ctx.process.exit(1)
       return
     }
 
-    const verificationUrl = deviceData.verification_uri_complete || `${baseUrl}/device?user_code=${deviceData.user_code}`
+    const verificationUrl = buildDeviceVerificationUrl({
+      baseUrl,
+      userCode: deviceData.user_code,
+      verificationUriComplete: deviceData.verification_uri_complete,
+    })
     ctx.console.log(`\nOpen this URL in your browser:\n  ${verificationUrl}\n`)
     ctx.console.log(`Code: ${deviceData.user_code}\n`)
 
     await openInBrowser(verificationUrl)
 
-    const expiresIn = deviceData.expires_in || 300
+    const expiresIn = deviceData.expires_in || DEFAULT_DEVICE_EXPIRES_IN_SECONDS
     const daemonEnv = {
       PLAYWRITER_DEVICE_CODE: deviceData.device_code,
-      PLAYWRITER_POLL_INTERVAL: String(deviceData.interval || 5),
+      PLAYWRITER_POLL_INTERVAL: String(deviceData.interval || DEFAULT_DEVICE_POLL_INTERVAL_SECONDS),
       PLAYWRITER_DEVICE_EXPIRES_IN: String(expiresIn),
       PLAYWRITER_CLOUD_URL: baseUrl,
     }

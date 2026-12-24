@@ -3,11 +3,11 @@
 // local Node.js scripts can share the same `db` package import path.
 
 import { env } from 'cloudflare:workers'
-import { drizzle } from 'drizzle-orm/d1'
+import { drizzle, type AnyD1Database } from 'drizzle-orm/d1'
 import * as schema from './schema.ts'
 
 export { schema }
 
-export function getDb() {
-  return drizzle(env.DB, { schema, relations: schema.relations })
+export function getDb(binding: AnyD1Database = env.DB) {
+  return drizzle(binding, { relations: schema.relations })
 }

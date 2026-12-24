@@ -4,7 +4,7 @@
 
 declare module 'cloudflare:workers' {
   const env: {
-    DB: import('drizzle-orm/d1').D1Database
+    DB: import('drizzle-orm/d1').AnyD1Database
     [key: string]: unknown
   }
   export { env }

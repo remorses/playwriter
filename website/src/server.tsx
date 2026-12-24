@@ -83,12 +83,12 @@ export const app = new Spiceflow()
     throw redirect(url.toString(), { status: 301 })
   })
 
-  // Auth middleware: intercept /api/auth/* and forward to better-auth
+  // Auth middleware: reserve /api/auth and its descendants for Better Auth
   .use(async ({ request }, next) => {
-    if (request.parsedUrl.pathname.startsWith('/api/auth')) {
+    const pathname = request.parsedUrl.pathname
+    if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
       const auth = getAuth()
-      const res = await auth.handler(request)
-      if (res.ok || res.status !== 404) return res
+      return auth.handler(request)
     }
     return next()
   })
@@ -99,9 +99,10 @@ export const app = new Spiceflow()
     path: '/login',
     query: loginQuerySchema,
     handler: async ({ request, query }) => {
-      const session = await getSession(request)
-      if (session) throw redirect('/dashboard')
       const callbackURL = normalizeAuthRedirectPath(query.callbackURL)
+      // Bypass cookieCache so a revoked session does not redirect back to /device in a 302 loop.
+      const session = await getSession(request, { disableCookieCache: true })
+      if (session) throw redirect(callbackURL)
       const { SignInButton } = await import('./components/login-button.tsx')
       const { AuthPage } = await import('./components/auth-page.tsx')
       return (
@@ -253,7 +254,8 @@ export const app = new Spiceflow()
         )
       }
 
-      const session = await getSession(request)
+      // Bypass cookieCache to match deviceVerify's authoritative session lookup.
+      const session = await getSession(request, { disableCookieCache: true })
       if (!session) {
         throw redirect(
           router.href('/login', {
@@ -270,11 +272,27 @@ export const app = new Spiceflow()
         headers: request.headers,
       }).catch(() => null)
 
-      if (!device) {
+      if (!device || device.status === 'approved' || device.status === 'denied' || !device.client_id) {
+        if (device?.status === 'approved') {
+          return (
+            <AuthPage
+              title="CLI Approved"
+              description="You can close this page and return to the terminal."
+            />
+          )
+        }
+        if (device?.status === 'denied') {
+          return (
+            <AuthPage
+              title="CLI Denied"
+              description="You can close this page and start the login flow again."
+            />
+          )
+        }
         return (
           <AuthPage
             title="Invalid Device Code"
-            description="That device code is invalid or expired. Start the CLI login flow again."
+            description="That device code is invalid, expired, or claimed by another account. Start the CLI login flow again."
           />
         )
       }

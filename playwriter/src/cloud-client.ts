@@ -11,6 +11,89 @@ import path from 'node:path'
 const DEFAULT_BASE_URL = 'https://playwriter.dev'
 const AUTH_FILE = path.join(os.homedir(), '.playwriter', 'auth.json')
 
+export const DEVICE_CLIENT_ID = 'playwriter-cli'
+export const DEFAULT_DEVICE_POLL_INTERVAL_SECONDS = 5
+export const DEFAULT_DEVICE_EXPIRES_IN_SECONDS = 300
+export const DEVICE_SLOW_DOWN_BACKOFF_MS = 5_000
+
+export function buildDeviceVerificationUrl({
+  baseUrl,
+  userCode,
+  verificationUriComplete,
+}: {
+  baseUrl: string
+  userCode: string
+  verificationUriComplete?: string | null
+}): string {
+  if (verificationUriComplete) return verificationUriComplete
+  const url = new URL('/device', baseUrl)
+  url.searchParams.set('user_code', userCode)
+  return url.toString()
+}
+
+export interface DeviceTokenPollResult {
+  data?: { access_token?: string } | null
+  error?: {
+    error?: string
+    error_description?: string
+    message?: string
+    statusText?: string
+  } | null
+}
+
+/** Poll RFC 8628 device token endpoint until approved, denied, failed, or expired.
+ *  Per RFC 8628 §3.5, every `slow_down` response adds 5s to all subsequent polls. */
+export async function pollDeviceToken({
+  deviceCode,
+  initialIntervalMs,
+  expiresInMs,
+  requestToken,
+  sleep = (ms) => new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  }),
+  now = () => Date.now(),
+}: {
+  deviceCode: string
+  initialIntervalMs: number
+  expiresInMs: number
+  requestToken: (deviceCode: string) => Promise<DeviceTokenPollResult>
+  sleep?: (ms: number) => Promise<void>
+  now?: () => number
+}): Promise<{ ok: true; accessToken: string } | { ok: false; reason: 'timeout' | 'error'; message: string }> {
+  let pollIntervalMs = initialIntervalMs
+  const deadline = now() + expiresInMs
+
+  while (now() + pollIntervalMs <= deadline) {
+    await sleep(pollIntervalMs)
+    if (now() >= deadline) break
+    let response: DeviceTokenPollResult
+    try {
+      response = await requestToken(deviceCode)
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      return { ok: false, reason: 'error', message }
+    }
+    const { data: tokenData, error: pollError } = response
+    if (tokenData?.access_token) {
+      return { ok: true, accessToken: tokenData.access_token }
+    }
+    if (pollError?.error === 'authorization_pending') {
+      continue
+    }
+    if (pollError?.error === 'slow_down') {
+      pollIntervalMs += DEVICE_SLOW_DOWN_BACKOFF_MS
+      continue
+    }
+    if (pollError) {
+      const detail =
+        pollError.error_description || pollError.message || pollError.error || pollError.statusText || 'unknown error'
+      return { ok: false, reason: 'error', message: detail }
+    }
+  }
+
+  return { ok: false, reason: 'timeout', message: 'Device authorization timed out.' }
+}
+
 /** Build a playwriter.dev/live URL from the exact CDP WebSocket URL.
  *  Passes the full wss endpoint as ?wss= param so the client connects
  *  to the exact host (Browser Use can shard across cdp1, cdp2, etc.). */

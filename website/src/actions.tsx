@@ -5,7 +5,7 @@
 import { getActionRequest, parseFormData, redirect } from 'spiceflow'
 import { router } from 'spiceflow/react'
 import { z } from 'zod'
-import { getAuth, getBaseUrl, requireSession, requireOrgSession, getOrgSubscription, getDb } from './db.ts'
+import { getAuth, getBaseUrl, requireSession, ensureOrg, getOrgSubscription, getDb } from './db.ts'
 import { getOrCreateStripeCustomer, getCloudPriceId, getStripe, hasExistingStripeSubscription } from './lib/stripe.ts'
 import type { BillingInterval } from './lib/billing-rules.ts'
 
@@ -100,7 +100,8 @@ export async function startCheckout(formData: FormData) {
   const qty = quantity || DEFAULT_QUANTITY
 
   const actionRequest = getActionRequest()
-  const { session, org } = await requireOrgSession(actionRequest)
+  const session = await requireSession(actionRequest)
+  const org = await ensureOrg(session.userId, session.user.name)
   const returnUrl = new URL('/dashboard', getBaseUrl()).toString()
 
   const customerId = await getOrCreateStripeCustomer({
@@ -155,7 +156,8 @@ export async function startCheckout(formData: FormData) {
 /** Open the Stripe Billing Portal for managing an existing subscription. */
 export async function openBillingPortal() {
   const actionRequest = getActionRequest()
-  const { session, org } = await requireOrgSession(actionRequest)
+  const session = await requireSession(actionRequest)
+  const org = await ensureOrg(session.userId, session.user.name)
   const returnUrl = new URL('/dashboard', getBaseUrl()).toString()
 
   const customerId = await getOrCreateStripeCustomer({

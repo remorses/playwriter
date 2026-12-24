@@ -31,6 +31,10 @@ function parseCostToCents(cost: string): number {
   return Math.round(parsed * 100)
 }
 
+function hasQueries<T>(queries: T[]): queries is [T, ...T[]] {
+  return queries.length > 0
+}
+
 export async function enforceProxyBudgets(): Promise<void> {
   const db = getDb()
   const bu = getBrowserUse()
@@ -159,7 +163,7 @@ export async function enforceProxyBudgets(): Promise<void> {
   //    if two cron invocations overlap. The session baseline update uses a
   //    conditional WHERE to prevent double-counting: if another invocation
   //    already advanced the baseline, our update is a no-op.
-  const statements: Parameters<typeof db.batch>[0] = []
+  const statements: Array<Parameters<typeof db.batch>[0][number]> = []
 
   for (const [orgId, entry] of orgDeltas) {
     // Detect billing period rollover: if the subscription's currentPeriodStart
@@ -249,8 +253,8 @@ export async function enforceProxyBudgets(): Promise<void> {
   }
 
   // 5. Execute all D1 writes in one batch call (minimizes D1 round trips).
-  if (statements.length > 0) {
-    await db.batch(statements as [typeof statements[0], ...typeof statements])
+  if (hasQueries(statements)) {
+    await db.batch(statements)
   }
 
   // 6. Kill VMs for over-budget or subscription-less orgs. Done after D1

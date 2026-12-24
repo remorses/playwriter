@@ -7,9 +7,9 @@ import { defineRelations } from 'drizzle-orm'
 import * as s from 'drizzle-orm/sqlite-core'
 import { ulid } from 'ulid'
 
-// Integer column that stores epoch milliseconds as a plain number.
-// Accepts Date objects in toDriver so BetterAuth's internal Date params
-// don't crash D1's .bind() which only accepts string | number | null | ArrayBuffer.
+// Integer column that stores epoch milliseconds as a plain number for app tables
+// whose JSON APIs expose numeric timestamps. Better Auth tables use Drizzle's
+// built-in integer({ mode: 'timestamp_ms' }) so Date values match cookieCache.
 export const epochMs = s.customType<{ data: number; driverParam: number }>({
   dataType() {
     return 'integer'
@@ -31,19 +31,19 @@ export const user = s.sqliteTable('user', {
   email: s.text('email').notNull().unique(),
   emailVerified: s.integer('email_verified', { mode: 'boolean' }).notNull().default(false),
   image: s.text('image'),
-  createdAt: epochMs('created_at').notNull().$defaultFn(() => Date.now()),
-  updatedAt: epochMs('updated_at').notNull().$defaultFn(() => Date.now()),
+  createdAt: s.integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: s.integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
 })
 
 export const session = s.sqliteTable('session', {
   id: s.text('id').primaryKey().notNull().$defaultFn(() => ulid()),
   userId: s.text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
   token: s.text('token').notNull().unique(),
-  expiresAt: epochMs('expires_at').notNull(),
+  expiresAt: s.integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
   ipAddress: s.text('ip_address'),
   userAgent: s.text('user_agent'),
-  createdAt: epochMs('created_at').notNull().$defaultFn(() => Date.now()),
-  updatedAt: epochMs('updated_at').notNull().$defaultFn(() => Date.now()),
+  createdAt: s.integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: s.integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
 }, (table) => [
   s.index('session_user_id_idx').on(table.userId),
 ])
@@ -55,13 +55,13 @@ export const account = s.sqliteTable('account', {
   providerId: s.text('provider_id').notNull(),
   accessToken: s.text('access_token'),
   refreshToken: s.text('refresh_token'),
-  accessTokenExpiresAt: epochMs('access_token_expires_at'),
-  refreshTokenExpiresAt: epochMs('refresh_token_expires_at'),
+  accessTokenExpiresAt: s.integer('access_token_expires_at', { mode: 'timestamp_ms' }),
+  refreshTokenExpiresAt: s.integer('refresh_token_expires_at', { mode: 'timestamp_ms' }),
   scope: s.text('scope'),
   idToken: s.text('id_token'),
   password: s.text('password'),
-  createdAt: epochMs('created_at').notNull().$defaultFn(() => Date.now()),
-  updatedAt: epochMs('updated_at').notNull().$defaultFn(() => Date.now()),
+  createdAt: s.integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: s.integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
 }, (table) => [
   s.index('account_user_id_idx').on(table.userId),
 ])
@@ -70,9 +70,9 @@ export const verification = s.sqliteTable('verification', {
   id: s.text('id').primaryKey().notNull().$defaultFn(() => ulid()),
   identifier: s.text('identifier').notNull(),
   value: s.text('value').notNull(),
-  expiresAt: epochMs('expires_at').notNull(),
-  createdAt: epochMs('created_at').notNull().$defaultFn(() => Date.now()),
-  updatedAt: epochMs('updated_at').notNull().$defaultFn(() => Date.now()),
+  expiresAt: s.integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+  createdAt: s.integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: s.integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
 })
 
 // ── Device flow (BetterAuth device authorization plugin) ────────────
@@ -82,9 +82,9 @@ export const deviceCode = s.sqliteTable('device_code', {
   deviceCode: s.text('device_code').notNull().unique(),
   userCode: s.text('user_code').notNull().unique(),
   userId: s.text('user_id').references(() => user.id, { onDelete: 'cascade' }),
-  expiresAt: epochMs('expires_at').notNull(),
+  expiresAt: s.integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
   status: s.text('status', { enum: ['pending', 'approved', 'denied', 'expired'] }).notNull().default('pending'),
-  lastPolledAt: epochMs('last_polled_at'),
+  lastPolledAt: s.integer('last_polled_at', { mode: 'timestamp_ms' }),
   pollingInterval: s.integer('polling_interval', { mode: 'number' }),
   clientId: s.text('client_id'),
   scope: s.text('scope'),
@@ -218,17 +218,17 @@ export const apikey = s.sqliteTable('apikey', {
   referenceId: s.text('reference_id').notNull(),
   refillInterval: s.integer('refill_interval', { mode: 'number' }),
   refillAmount: s.integer('refill_amount', { mode: 'number' }),
-  lastRefillAt: epochMs('last_refill_at'),
+  lastRefillAt: s.integer('last_refill_at', { mode: 'timestamp_ms' }),
   enabled: s.integer('enabled', { mode: 'boolean' }).default(true),
   rateLimitEnabled: s.integer('rate_limit_enabled', { mode: 'boolean' }),
   rateLimitTimeWindow: s.integer('rate_limit_time_window', { mode: 'number' }),
   rateLimitMax: s.integer('rate_limit_max', { mode: 'number' }),
   requestCount: s.integer('request_count', { mode: 'number' }),
   remaining: s.integer('remaining', { mode: 'number' }),
-  lastRequest: epochMs('last_request'),
-  expiresAt: epochMs('expires_at'),
-  createdAt: epochMs('created_at').notNull().$defaultFn(() => Date.now()),
-  updatedAt: epochMs('updated_at').notNull().$defaultFn(() => Date.now()),
+  lastRequest: s.integer('last_request', { mode: 'timestamp_ms' }),
+  expiresAt: s.integer('expires_at', { mode: 'timestamp_ms' }),
+  createdAt: s.integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  updatedAt: s.integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
   permissions: s.text('permissions'),
   metadata: s.text('metadata'),
 }, (table) => [
@@ -246,6 +246,7 @@ export const relations = defineRelations(
       sessions: r.many.session(),
       accounts: r.many.account(),
       apikeys: r.many.apikey(),
+      deviceCodes: r.many.deviceCode(),
       orgs: r.many.org({
         from: r.user.id.through(r.orgMember.userId),
         to: r.org.id.through(r.orgMember.orgId),

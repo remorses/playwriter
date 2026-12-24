@@ -13,15 +13,17 @@ import * as schema from 'db/schema'
 import { betterAuth } from 'better-auth/minimal'
 import { deviceAuthorization, bearer } from 'better-auth/plugins'
 import { apiKey } from '@better-auth/api-key'
-import { drizzleAdapter } from 'better-auth-drizzle-adapter'
+import { drizzleAdapter } from '@better-auth/drizzle-adapter/relations-v2'
 import { json } from 'spiceflow'
 import { ulid } from 'ulid'
 import { ACTIVE_SUBSCRIPTION_STATUSES, type BillingSubscription } from './lib/billing-rules.ts'
 
+const ALLOWED_DEVICE_CLIENT_IDS = new Set(['playwriter-cli'])
+
 // ── Drizzle client via D1 ───────────────────────────────────────────
 
 export function getDb() {
-  return drizzle(env.DB, { schema, relations: schema.relations })
+  return drizzle(env.DB, { relations: schema.relations })
 }
 
 // ── BetterAuth ──────────────────────────────────────────────────────
@@ -31,7 +33,7 @@ export function getAuth() {
   return betterAuth({
     baseURL: getBaseUrl(),
     secret: env.BETTER_AUTH_SECRET as string,
-    database: drizzleAdapter(db, { provider: 'sqlite' }),
+    database: drizzleAdapter(db, { provider: 'sqlite', schema }),
     session: {
       expiresIn: 60 * 60 * 24 * 365, // 1 year
       updateAge: 60 * 60 * 24, // refresh expiry every 1 day of activity
@@ -48,16 +50,18 @@ export function getAuth() {
       },
     },
     plugins: [
-      deviceAuthorization({ verificationUri: '/device', schema: {} }),
+      deviceAuthorization({
+        verificationUri: '/device',
+        validateClient: (clientId) => ALLOWED_DEVICE_CLIENT_IDS.has(clientId),
+      }),
       bearer(),
       apiKey({
         // Requests with x-api-key header automatically resolve to a session,
         // so all existing requireSession/requireOrgSession calls work transparently.
         enableSessionForAPIKeys: true,
         defaultPrefix: 'pw_',
-        // Disable rate limiting: the drizzle adapter doesn't support the
-        // incrementOne atomic counter that the rate limiter needs, causing
-        // "non-numeric value from updateMany" errors on every API key verify.
+        // Plugin default is 10 requests / 24h; cloud API enforces its own limits
+        // and avoids extra per-request D1 counter writes.
         rateLimit: { enabled: false },
       }),
     ],
@@ -79,21 +83,43 @@ type Session = {
 
 type RequestHeaders = Pick<Request, 'headers'>
 
-export async function getSession(request: RequestHeaders): Promise<Session | null> {
+export async function getSession(
+  request: RequestHeaders,
+  options?: { disableCookieCache?: boolean },
+): Promise<Session | null> {
   const hasCookie = request.headers.has('cookie')
   const hasAuthorization = request.headers.has('authorization')
   if (!hasCookie && !hasAuthorization) return null
 
+  // Strip x-api-key so an API key paired with a dummy cookie/authorization header
+  // cannot escalate into dashboard, device, or billing routes via enableSessionForAPIKeys.
+  let headers = request.headers
+  if (headers.has('x-api-key')) {
+    headers = new Headers(headers)
+    headers.delete('x-api-key')
+  }
+
   const auth = getAuth()
   let session: Awaited<ReturnType<typeof auth.api.getSession>>
-  try {
-    session = await auth.api.getSession({ headers: request.headers })
-  } catch (cause) {
-    // Stale or corrupt BetterAuth cookies can make getSession throw
-    // FAILED_TO_GET_SESSION. Treat that as logged out so protected pages
-    // redirect to /login instead of rendering a 500 error.
-    console.error('Failed to get auth session:', cause)
-    return null
+  const query = options?.disableCookieCache ? { disableCookieCache: true } : undefined
+  if (hasAuthorization) {
+    try {
+      // Let DB outages surface as 5xx for bearer clients instead of returning 401.
+      session = await auth.api.getSession({ headers, query })
+    } catch (cause) {
+      if (isAuthRejectionError(cause)) return null
+      throw cause
+    }
+  } else {
+    try {
+      session = await auth.api.getSession({ headers, query })
+    } catch (cause) {
+      // Stale or corrupt BetterAuth cookies can make getSession throw
+      // FAILED_TO_GET_SESSION. Treat that as logged out so protected pages
+      // redirect to /login instead of rendering a 500 error.
+      console.error('Failed to get auth session:', cause)
+      return null
+    }
   }
   if (!session) return null
   return {
@@ -108,11 +134,17 @@ export async function getSession(request: RequestHeaders): Promise<Session | nul
 }
 
 export async function requireSession(request: RequestHeaders): Promise<Session> {
-  const session = await getSession(request)
+  const session = await getSession(request, { disableCookieCache: true })
   if (!session) {
     throw json({ error: 'unauthorized' }, { status: 401 })
   }
   return session
+}
+
+function isAuthRejectionError(cause: unknown): boolean {
+  if (!cause || typeof cause !== 'object' || !('statusCode' in cause)) return false
+  const statusCode = (cause as { statusCode?: unknown }).statusCode
+  return statusCode === 401 || statusCode === 403
 }
 
 /** Like getSession but also accepts x-api-key header.
@@ -125,11 +157,22 @@ export async function getSessionWithApiKey(request: RequestHeaders): Promise<Ses
 
   const auth = getAuth()
   let session: Awaited<ReturnType<typeof auth.api.getSession>>
-  try {
-    session = await auth.api.getSession({ headers: request.headers })
-  } catch (cause) {
-    console.error('Failed to get auth session:', cause)
-    return null
+  if (hasAuthorization || hasApiKey) {
+    try {
+      session = await auth.api.getSession({ headers: request.headers })
+    } catch (cause) {
+      // @better-auth/api-key throws 401/403 APIError for invalid, short, or revoked keys.
+      // Return null for auth rejections, but let DB outages propagate as 5xx.
+      if (isAuthRejectionError(cause)) return null
+      throw cause
+    }
+  } else {
+    try {
+      session = await auth.api.getSession({ headers: request.headers })
+    } catch (cause) {
+      console.error('Failed to get auth session:', cause)
+      return null
+    }
   }
   if (!session) return null
   return {
@@ -278,5 +321,12 @@ export async function listUserApiKeys(userId: string): Promise<ApiKeyInfo[]> {
     orderBy: { createdAt: 'desc' },
     columns: { id: true, name: true, start: true, createdAt: true, expiresAt: true, enabled: true },
   })
-  return rows
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    start: row.start,
+    createdAt: row.createdAt.getTime(),
+    expiresAt: row.expiresAt ? row.expiresAt.getTime() : null,
+    enabled: row.enabled,
+  }))
 }
