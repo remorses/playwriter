@@ -296,7 +296,7 @@ server.tool(
 server.tool(
   'reset',
   dedent`
-    Recreates the browser connection of a session. Use this when you get connection errors, assertion failures, or other internal issues.
+    Recreates the browser connection and clears session state. After an extension disconnect, first use execute to inspect the tab. Playwriter restores page references when the same tab reconnects. Check whether the last action completed before repeating it.
 
     It clears all keys from \`state\` and globals you added. Only \`context\`, \`state\` (empty), \`console\`, and utility functions remain. Assign \`state.page\` again after a reset. Tabs stay open.
 

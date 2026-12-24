@@ -817,16 +817,22 @@ describe('Session tab groups', () => {
       expect(opened.isError, opened.text).toBeFalsy()
       sessions.set(id, title)
     }
-    const attached = new Promise<void>((resolve) => {
-      const onEvent = ({ event }: { event: { method: string } }) => {
-        if (event.method !== 'Target.attachedToTarget') return
-        relay.off('cdp:event', onEvent)
-        resolve()
-      }
-      relay.on('cdp:event', onEvent)
+    // Drop the transport during a real page operation, then execute again before Chrome reattaches.
+    const [first] = sessions.keys()
+    const onCommand = ({ command }: { command: { method: string; params?: unknown } }) => {
+      if (command.method !== 'Runtime.callFunctionOn' || !JSON.stringify(command.params)?.includes('pendingDuringDrop')) return
+      relay.off('cdp:command', onCommand)
+      relay.disconnectExtensions()
+    }
+    relay.on('cdp:command', onCommand)
+    const interrupted = await executeCli({
+      sessionId: first,
+      code: js`await state.page.evaluate(() => new Promise(function pendingDuringDrop() {}))`,
     })
-    relay.disconnectExtensions()
-    await attached
+    expect(interrupted.isError).toBe(true)
+    expect(interrupted.text).not.toContain('context.newPage()')
+    expect(interrupted.text).not.toContain('call reset')
+    expect(interrupted.text).toContain('Do not reset')
     for (const [sessionId, title] of sessions) {
       const result = await executeCli({
         sessionId,
