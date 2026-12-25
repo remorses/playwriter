@@ -69,6 +69,7 @@ export default defineConfig({
         background: resolve(__dirname, 'src/background.ts'),
         'content-script': resolve(__dirname, 'src/content-script.ts'),
         offscreen: resolve(__dirname, 'src/offscreen.html'),
+        options: resolve(__dirname, 'src/options.html'),
         welcome: resolve(__dirname, 'src/welcome.html'),
         tutorial: resolve(__dirname, 'src/tutorial.html'),
       },

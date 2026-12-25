@@ -8,6 +8,7 @@
 import {
   buildRemoteControlUrl,
   buildRemoteUpstreamWsUrl,
+  buildTunnelOrigin,
   shouldDropRemoteTunnelFrame,
   type TraforoDownstreamMessage,
   type TraforoUpstreamMessage,
@@ -68,7 +69,10 @@ export class RemoteTunnel {
 
   /** Link the user shares. Points at the viewer page, not at the tunnel host. */
   get url(): string {
-    return buildRemoteControlUrl({ tunnelId: this.options.tunnelId })
+    return buildRemoteControlUrl({
+      tunnelId: this.options.tunnelId,
+      baseUrl: buildTunnelOrigin({ baseDomain: this.options.baseDomain }),
+    })
   }
 
   start(): void {
