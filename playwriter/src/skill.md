@@ -410,6 +410,28 @@ playwriter -s 1 --timeout 3600000 -e 'await waitForHandoff({ page: state.page })
 
 The wait holds the session. Never block your turn on it. It returns on **Done** or when the tab loads a new document while you wait. Verify the page either way: a redirect may lead to another step. On timeout, check the page and wait again on the same card if needed. If the user closes the card, ask in chat. To dismiss it without waiting, use `await clearHandoff({ page: state.page })`.
 
+## paying with Google Pay
+
+Pay only for a purchase the user asked for. `openGooglePay` opens the payment sheet as a background tab.
+
+```js
+state.page = await context.newPage()
+// before goto: use the web sheet, the native one is invisible to you
+await state.page.addInitScript(() => { window.google = { payments: { api: { DisablePaymentHandler: true } } } })
+await state.page.goto('https://shop.example/checkout')
+// ...fill the checkout, select Google Pay...
+state.sheet = await openGooglePay({ page: state.page, button: state.page.getByRole('button', { name: 'Pay' }) })
+await snapshot({ page: state.sheet.page, frame: state.sheet.frame })
+```
+
+Check shop, card and total (some sheets omit it, read the shop page). Keep the default account and card. If anything is wrong, close `state.sheet.page` and ask. Then approve in a new execute:
+
+```js
+await state.sheet.frame.getByRole('button', { name: /^(Pay|Continue)$/ }).click() // label is localized
+```
+
+Verify the order on the shop page. For bank codes or app approvals, use `handoff`.
+
 ## context variables
 
 - `state` - object persisted between calls **within your session**. Each session has its own isolated state. Use to store pages, data, listeners (e.g., `state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })`)

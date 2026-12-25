@@ -44,6 +44,7 @@ import { createRecordingApi, createStreamApi } from './screen-recording.js'
 import { createDemoVideo } from './ffmpeg.js'
 import { type GhostCursorClientOptions } from './ghost-cursor.js'
 import { GhostCursorController } from './ghost-cursor-controller.js'
+import { openGooglePay } from './google-pay.js'
 import { clearHandoff, handoff, waitForHandoff, type HandoffOptions, type WaitForHandoffOptions } from './handoff.js'
 import { createCloudScope } from './cloud-scope.js'
 import { challengeWarning, detectChallenge, MAX_CHALLENGE_WAIT_MS, PROBE_TIMEOUT_MS } from './challenge-detection.js'
@@ -2181,6 +2182,10 @@ export class PlaywrightExecutor {
         clearHandoff: (options: { page: Page }) => {
           resolveSandboxPage({ helper: 'clearHandoff', page: options?.page })
           return clearHandoff(options)
+        },
+        openGooglePay: (options: { page: Page; button: Locator }) => {
+          resolveSandboxPage({ helper: 'openGooglePay', page: options?.page })
+          return openGooglePay(options)
         },
         recording: {
           start: recordingApi.start,
