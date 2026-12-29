@@ -445,13 +445,14 @@ describe('Session tab groups', () => {
     const before = await waitForGroups((g) => g.some((group) => group.title === 'agent-shared' && group.tabCount === 4))
     expect(before.find((g) => g.title === 'agent-shared')?.tabCount).toBe(4)
 
-    // a close from an older relay start (same id, other ownership key) is refused
+    // a key from an older relay start closes only that start's tabs, never the live session with the same id
     const staleResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ sessionId: first, closeCreatedTabs: true, ownershipKey: `old-relay:${first}` }),
     })
-    expect(staleResponse.status).toBe(409)
+    expect(await staleResponse.json()).toEqual({ success: true })
+    expect((await readGroups()).find((g) => g.title === 'agent-shared')?.tabCount).toBe(4)
 
     const deleteResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
       method: 'POST',
@@ -1165,13 +1166,13 @@ describe('Session tab groups', () => {
     await fetch(`${SERVER_URL}/cli/session/delete`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ sessionId }) })
   }, 60000)
 
-  it('never reuses session ids across a relay restart', async () => {
+  it('never reuses session ids across a relay restart and closes the old session tabs by ownership key', async () => {
     const createResponse = await fetch(`${SERVER_URL}/cli/session/new`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ tabGroup: 'agent-restart' }),
     })
-    const { id: sessionId } = (await createResponse.json()) as { id: string }
+    const { id: sessionId, ownershipKey } = (await createResponse.json()) as { id: string; ownershipKey: string }
     const before = await executeCli({
       sessionId,
       code: js`
@@ -1213,7 +1214,25 @@ describe('Session tab groups', () => {
       headers: JSON_HEADERS,
       body: JSON.stringify({ sessionId: nextId }),
     })
-    // tabs of the lost session stay open; close them so later tests start clean
+
+    // a tab the user drags into the lost session's group has no ownership key, so it stays open
+    const regrouped = await waitForGroups((g) => g.some((group) => group.title === 'agent-restart' && group.tabCount === 1))
+    expect(regrouped.find((g) => g.title === 'agent-restart')?.tabCount).toBe(1)
+    await serviceWorker.evaluate(async () => {
+      const [group] = await chrome.tabGroups.query({ title: 'agent-restart' })
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: false })
+      await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id!] })
+    })
+    await waitForGroups((g) => g.some((group) => group.title === 'agent-restart' && group.tabCount === 2))
+    const cleanupResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ sessionId, ownershipKey, closeCreatedTabs: true }),
+    })
+    expect(await cleanupResponse.json()).toEqual({ success: true })
+    expect((await readGroups()).find((g) => g.title === 'agent-restart')?.tabCount).toBe(1)
+
+    // close the user tab so later tests start clean
     await serviceWorker.evaluate(async () => {
       const groups = await chrome.tabGroups.query({ title: 'agent-restart' })
       for (const group of groups) {

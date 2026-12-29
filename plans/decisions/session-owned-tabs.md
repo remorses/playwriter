@@ -9,5 +9,6 @@
 - Why: agents in parallel sessions stop navigating or closing each other's tabs. A Playwright session no longer sends `Runtime.enable` to a Patchright session's tabs, which broke Patchright stealth.
 - Lost: one CLI session cannot pick up a tab another live CLI session opened.
 - (agent, issue #143) `releasePage({ page })` hands a tab back to the user: detached and ungrouped like an icon click, left open, invisible to every session. The relay checks ownership, so a session can only release tabs it can see.
+- (agent, issue #149) After a relay restart, `POST /cli/session/delete { sessionId, ownershipKey, closeCreatedTabs: true }` with the key from `session/new` sends `closeTabsForKey` with that old key to every local extension. The extension keeps `groupKey` across the restart, so only tabs the old session created (and their popups) close, never a tab the user dragged into its group. `listAllTabs()` does not expose the key: `group` is cosmetic and cleanup by key needs no new extension.
 - Open: whether a session can adopt a shared tab so others stop seeing it.
 - Lives in: `playwriter/src/cdp-relay.ts` (`canClientSeeTarget`), `playwriter/src/relay-state.ts`, `extension/src/background.ts` (`ownerKey`).

@@ -3800,7 +3800,7 @@ export async function startPlayWriterCDPRelayServer({
     return c.json({
       id,
       mode: 'extension' as const,
-      // SDK connections send this back on delete, so a stale close cannot delete another session
+      // Sent back on delete: a stale close never deletes another session, and still closes its tabs after a relay restart
       ownershipKey: ownershipKey(id),
       extensionId: metadata.extensionId,
       browser: metadata.browser,
@@ -3990,6 +3990,31 @@ export async function startPlayWriterCDPRelayServer({
     return { warning: closeTabsWarning }
   }
 
+  /** Closes tabs a session of an older relay start created. The relay no longer knows which
+   *  browser held them, so every local extension gets the key. It includes the old relay id,
+   *  so it matches no tab of another session or a tab the user dragged into the group. */
+  async function closeTabsOfPreviousRelay({ key }: { key: string }): Promise<{ warning?: string }> {
+    const extensions = relayState.getLocalExtensions(store.getState()).filter((ext) => ext.ws)
+    if (extensions.length === 0) {
+      return { warning: 'No Playwriter extension is connected, so the session tabs stay open.' }
+    }
+    const results = await Promise.allSettled(
+      extensions.map((ext) => {
+        return sendToExtension({ extensionId: ext.id, method: 'closeTabsForKey', params: { key }, timeout: 10000 })
+      }),
+    )
+    const warnings = results.flatMap((result) => {
+      if (result.status === 'rejected') {
+        return [`Could not close session tabs: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+      }
+      if ((result.value as CloseTabsForKeyResult | undefined)?.success !== true) {
+        return ['Your Playwriter extension is too old to close session tabs. Update the extension.']
+      }
+      return []
+    })
+    return { warning: warnings.length > 0 ? [...new Set(warnings)].join(' ') : undefined }
+  }
+
   app.post('/cli/session/delete', async (c) => {
     try {
       const body: { sessionId: string | number; closeCreatedTabs?: boolean; ownershipKey?: string } =
@@ -4000,13 +4025,23 @@ export async function startPlayWriterCDPRelayServer({
         return c.json({ error: 'sessionId is required' }, 400)
       }
 
+      // A key from an older relay start: its session is gone, but the extension still tags the
+      // tabs it created with that key. Close those, never the current session with the same id.
+      if (body.ownershipKey !== undefined && !body.ownershipKey.endsWith(`:${sessionId}`)) {
+        return c.json({ error: `ownershipKey does not belong to session ${sessionId}` }, 400)
+      }
+      if (body.ownershipKey !== undefined && body.ownershipKey !== ownershipKey(sessionId)) {
+        if (!body.closeCreatedTabs) {
+          return c.json({ success: true })
+        }
+        const { warning } = await closeTabsOfPreviousRelay({ key: body.ownershipKey })
+        return c.json({ success: true, warning })
+      }
+
       const manager = await getExecutorManager()
       const executor = manager.getSession(sessionId)
       if (!executor) {
         return c.json({ error: `Session ${sessionId} not found` }, 404)
-      }
-      if (body.ownershipKey !== undefined && body.ownershipKey !== ownershipKey(sessionId)) {
-        return c.json({ error: `Session ${sessionId} belongs to another relay start; nothing deleted` }, 409)
       }
 
       const { warning } = await deleteSession({ sessionId, closeCreatedTabs: Boolean(body.closeCreatedTabs) })

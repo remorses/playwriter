@@ -587,7 +587,8 @@ export async function deleteRelaySession({
 }: {
   port?: number
   sessionId: string
-  /** From createRelaySession. The relay refuses the delete when it does not match (the relay restarted) */
+  /** From createRelaySession. After a relay restart it still closes the old session's tabs (with
+   *  closeCreatedTabs) and never deletes the new session that reuses the id. */
   ownershipKey?: string
   /** Also close the tabs this session created (and popups they opened). Other sessions' tabs stay open. */
   closeCreatedTabs?: boolean
