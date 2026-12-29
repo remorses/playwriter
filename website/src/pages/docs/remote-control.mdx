@@ -53,6 +53,18 @@ a malicious recipient safe.
 The same URL is also a **live view**. Open it in any browser to watch the tab
 where sharing started.
 
+## Cloud agents
+
+Cloud agents (ChatGPT cloud computer, Devin, Codex cloud) connect with the
+**CLI**. They need a shell with Node.js and outbound HTTPS to `playwriter.dev`:
+
+```bash
+npx -y playwriter@latest session new --remote <id>
+```
+
+Playwriter has **no HTTP MCP endpoint**, so a hosted MCP connector cannot use
+it. See [MCP setup](./mcp-setup.mdx#cloud-agents-chatgpt-devin-codex).
+
 ## How to revoke
 
 In the toolbar, click **Remote ON** then **Stop sharing**, or right-click the Playwriter icon and click **Stop sharing**. The link dies at once and is never reused. Tabs the agent opened are
