@@ -80,6 +80,8 @@ await page.goto('https://example.com')
 
 **Always** close the tabs your script opens (`await using page` or `page.close()`). A tab you leave open stays in Chrome, so a later process can reuse it via `context.pages()`. Match the tab by its **exact** url (`p.url() === 'https://example.com/app'`), never `startsWith`/`includes`: `context.pages()` also lists tabs other sessions opened for other work. `closeTabsOnEnd: true` makes `close()` also close every tab the session opened. To leave a tab open for the user instead, call `releasePage({ page })` (exported by `playwriter`). CLIs that run one process per command and reuse one tab: pass `sessionName: 'shop', idleTimeoutMs: 60_000`. Each run reuses the same session, `close()` only disconnects, and the relay closes its tabs 60s after the last run. If runs can overlap, add `exclusive: true`: they take turns on the tab, and a waiting run logs which process it waits for.
 
+Write site SDKs as a **class**: `new SiteClient({ page, ...sharedDataAndSecrets })`, one object argument for the constructor and for each method, `fetch` inside `page.evaluate`. Never pass the client or page to every call. Docs: https://playwriter.dev/docs/sessions#writing-an-sdk
+
 To share one tab between processes (for example many SDK scripts calling `fetch` inside a signed-in site), keep the holder list inside the tab (`window.__shared`, updated with one atomic `page.evaluate`), and let the last holder call `page.close()`. Full example: https://playwriter.dev/docs/sessions#sharing-one-tab-between-processes
 
 With several browsers or profiles connected, pass `selectBrowser: (browsers) => browsers.find((b) => b.email === 'me@work.com')`. Each item has `id` (stable), `browser` (Chrome, Brave, Ghost...), `email`.

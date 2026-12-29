@@ -368,6 +368,63 @@ const browsers = await listBrowsers()
 
 Do not POST `/cli/session/new` yourself. Do not call `chromium.connectOverCDP(getCdpUrl(...))` unless you already have a session from the CLI.
 
+### Writing an SDK
+
+A site SDK (for example a client for a site's JSON API) is a **class**. The constructor takes **one object** with the shared data: the `page`, and any ids, config or secrets every call needs. Methods also take one object argument. Callers never pass the client or the page to each call.
+
+```ts
+import { connectViaExtension, type Page } from 'playwriter'
+
+export interface Product {
+  id: string
+  name: string
+}
+
+export class DirectoryClient {
+  readonly page: Page
+  readonly workspaceId: string
+
+  constructor({ page, workspaceId }: { page: Page; workspaceId: string }) {
+    this.page = page
+    this.workspaceId = workspaceId
+  }
+
+  async listProducts({ limit = 20 }: { limit?: number } = {}): Promise<Product[]> {
+    return await this.request({ path: `/api/${this.workspaceId}/products?limit=${limit}` })
+  }
+
+  // every method goes through here: fetch runs inside the tab, with its cookies
+  private async request<T>({ path, method = 'GET', body }: { path: string; method?: string; body?: unknown }): Promise<T> {
+    const json: unknown = await this.page.evaluate(
+      async ({ path, method, body }) => {
+        const res = await fetch(path, {
+          method,
+          credentials: 'include',
+          headers: body === undefined ? {} : { 'content-type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        })
+        if (!res.ok) throw new Error(`${method} ${path} failed: ${res.status} ${await res.text()}`)
+        return await res.json()
+      },
+      { path, method, body },
+    )
+    return json as T
+  }
+}
+
+// the caller owns the connection and the tab
+await using connection = await connectViaExtension({ tabGroup: 'directory', patchright: true })
+await using page = await connection.browser.contexts()[0].newPage()
+await page.goto('https://directory.example.com', { waitUntil: 'domcontentloaded' })
+const client = new DirectoryClient({ page, workspaceId: 'w_123' })
+console.log(await client.listProducts({ limit: 5 }))
+```
+
+- **State lives on the instance**: the page, request pacing, a request queue, cached ids. Pure helpers that only transform data (parsers, formatters) stay plain exported functions.
+- **Never call the site API with Node `fetch`.** Node has no session cookies and trips bot checks. Keep tokens inside the tab: read them in `page.evaluate` and never return them to Node.
+- **Async setup** (waiting for the app to load, reading a token) cannot run in a constructor. Run it lazily in the first request, or in a static `create()` method.
+- To record the site's endpoints and payloads first, see [Skill recorder](/docs/skill-recorder#reverse-engineer-a-typed-api-client).
+
 ## Session management
 
 ```bash

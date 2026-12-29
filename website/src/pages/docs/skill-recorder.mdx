@@ -280,22 +280,15 @@ Methods take one object argument. `fetch` runs inside `page.evaluate`. Failed
 calls throw with method, path, status, and response text.
 
 For an SDK that other code imports (scripts, bots, cron jobs), ask for a
-**standalone `sdk.ts`**. It uses `playwriter` as a library through the
-[Node API](/docs/sessions#node-api) and returns typed data:
+**standalone `sdk.ts`**: the same class, typed, using `playwriter` as a library.
+See [Writing an SDK](/docs/sessions#writing-an-sdk):
 
 ```ts
-import { connectViaExtension } from 'playwriter'
-
-export async function listProducts(): Promise<{ id: string; name: string }[]> {
-  // patchright: production site with the user's login
-  await using connection = await connectViaExtension({ tabGroup: 'directory', patchright: true })
-  await using page = await connection.browser.contexts()[0].newPage() // closes its tab at scope end
-  await page.goto('https://directory.example.com', { waitUntil: 'domcontentloaded' })
-  return await page.evaluate(async () => {
-    const res = await fetch('/api/products', { credentials: 'include' })
-    return await res.json()
-  })
-}
+await using connection = await connectViaExtension({ tabGroup: 'directory', patchright: true })
+await using page = await connection.browser.contexts()[0].newPage() // closes its tab at scope end
+await page.goto('https://directory.example.com', { waitUntil: 'domcontentloaded' })
+const client = new DirectoryClient({ page })
+const products = await client.listProducts()
 ```
 
 ### CRM data entry
