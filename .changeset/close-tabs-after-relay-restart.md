@@ -2,6 +2,13 @@
 'playwriter': patch
 ---
 
-Close a session's tabs after the relay restarts. Pass the `ownershipKey` from `POST /cli/session/new` to `POST /cli/session/delete` with `closeCreatedTabs: true`: the relay closes only the tabs that session created and their popups, never a tab the user dragged into its group. `connectViaExtension({ closeTabsOnEnd: true })` now does this in `close()` too. Works with the Chrome Web Store extension.
+Close a session's tabs, also after the relay restarts. Only tabs the session created and their popups close, never a tab the user dragged into its group. Works with the Chrome Web Store extension.
+
+- CLI: `playwriter session delete <id> --close-tabs`
+- MCP: `session_delete` with `closeTabs: true`
+- SDK: `connectViaExtension({ closeTabsOnEnd: true })` in `close()`
+- HTTP: `POST /cli/session/delete { sessionId, closeCreatedTabs: true }`, optionally with the `ownershipKey` from `POST /cli/session/new`. The response has `closedTabs`.
+
+Right after a restart the relay waits a few seconds for the extension to reconnect.
 
 Fixes #149

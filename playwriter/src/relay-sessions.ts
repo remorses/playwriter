@@ -750,10 +750,10 @@ export async function deleteSession({
 }: {
   relay: RelayTarget
   sessionId: string
-  /** Also close the tabs this session opened. Other sessions' and user-enabled tabs stay open */
+  /** Also close the tabs this session opened, also after a relay restart. Other sessions' and user-enabled tabs stay open */
   closeCreatedTabs?: boolean
-}): Promise<{ warning?: string }> {
-  return postRelay<{ warning?: string }>({
+}): Promise<{ closedTabs?: number; warning?: string }> {
+  return postRelay<{ closedTabs?: number; warning?: string }>({
     relay,
     path: '/cli/session/delete',
     body: { sessionId, closeCreatedTabs: closeCreatedTabs || undefined },

@@ -459,9 +459,10 @@ server.tool(
       if (!sessionId) {
         return textResult({ text: 'No default session to delete. Pass session.', isError: true })
       }
-      const { warning } = await deleteSession({ relay, sessionId, closeCreatedTabs: closeTabs })
+      const { closedTabs, warning } = await deleteSession({ relay, sessionId, closeCreatedTabs: closeTabs })
       forgetSession(sessionId)
-      return textResult({ text: [`Session ${sessionId} deleted.`, ...(warning ? [`Warning: ${warning}`] : [])].join('\n') })
+      const closed = closedTabs === undefined ? '' : ` Closed ${closedTabs} tab(s).`
+      return textResult({ text: [`Session ${sessionId} deleted.${closed}`, ...(warning ? [`Warning: ${warning}`] : [])].join('\n') })
     } catch (error) {
       return errorResult(error)
     }

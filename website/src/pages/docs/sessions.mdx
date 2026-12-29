@@ -377,6 +377,9 @@ playwriter session reset 1
 # Delete a session
 playwriter session delete 1
 
+# Delete it and close the tabs it opened (also works after the relay restarted)
+playwriter session delete 1 --close-tabs
+
 # List all sessions
 playwriter session list
 ```

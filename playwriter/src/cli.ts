@@ -467,6 +467,7 @@ cli
 
 cli
   .command('session delete <sessionId>', 'Delete a session and clear its state')
+  .option('--close-tabs', 'Also close the tabs this session opened, also after a relay restart. Other tabs stay open')
   .option('--host <host>', 'Remote relay server host')
   .option('--token <token>', 'Authentication token (or use PLAYWRITER_TOKEN env var)')
   .action(async (sessionId, options) => {
@@ -475,8 +476,15 @@ cli
     }
 
     try {
-      await deleteSession({ relay: { host: options.host, token: options.token }, sessionId: String(sessionId) })
-      console.log(`Session ${sessionId} deleted.`)
+      const { closedTabs, warning } = await deleteSession({
+        relay: { host: options.host, token: options.token },
+        sessionId: String(sessionId),
+        closeCreatedTabs: Boolean(options.closeTabs),
+      })
+      console.log(`Session ${sessionId} deleted.${closedTabs === undefined ? '' : ` Closed ${closedTabs} tab(s).`}`)
+      if (warning) {
+        console.error(`Warning: ${warning}`)
+      }
     } catch (error: any) {
       console.error(`Error: ${error.message}`)
       process.exit(1)

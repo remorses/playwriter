@@ -83,6 +83,7 @@ playwriter session new              # create sandbox, outputs id (e.g. 1)
 playwriter session list             # show sessions + state keys
 playwriter session reset <id>       # reconnect if connection is stale
 playwriter session delete <id>      # remove session and clear state
+playwriter session delete <id> --close-tabs  # also close the tabs it opened, even after a relay restart
 ```
 
 ### Direct CDP connection

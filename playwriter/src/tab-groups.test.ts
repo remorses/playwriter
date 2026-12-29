@@ -451,7 +451,7 @@ describe('Session tab groups', () => {
       headers: JSON_HEADERS,
       body: JSON.stringify({ sessionId: first, closeCreatedTabs: true, ownershipKey: `old-relay:${first}` }),
     })
-    expect(await staleResponse.json()).toEqual({ success: true })
+    expect(await staleResponse.json()).toEqual({ success: true, closedTabs: 0 })
     expect((await readGroups()).find((g) => g.title === 'agent-shared')?.tabCount).toBe(4)
 
     const deleteResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
@@ -459,7 +459,7 @@ describe('Session tab groups', () => {
       headers: JSON_HEADERS,
       body: JSON.stringify({ sessionId: first, closeCreatedTabs: true }),
     })
-    expect(await deleteResponse.json()).toEqual({ success: true })
+    expect(await deleteResponse.json()).toEqual({ success: true, closedTabs: 2 })
 
     // first session's tab and its popup are closed, second session's two tabs stay
     const groups = await waitForGroups((g) => g.find((group) => group.title === 'agent-shared')?.tabCount === 2)
@@ -1166,22 +1166,28 @@ describe('Session tab groups', () => {
     await fetch(`${SERVER_URL}/cli/session/delete`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ sessionId }) })
   }, 60000)
 
-  it('never reuses session ids across a relay restart and closes the old session tabs by ownership key', async () => {
-    const createResponse = await fetch(`${SERVER_URL}/cli/session/new`, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ tabGroup: 'agent-restart' }),
-    })
-    const { id: sessionId, ownershipKey } = (await createResponse.json()) as { id: string; ownershipKey: string }
-    const before = await executeCli({
-      sessionId,
-      code: js`
-        state.ownPage = await context.newPage();
-        await state.ownPage.goto('about:blank');
-      `,
-    })
-    expect(before.isError).toBeFalsy()
-    await waitForGroups((g) => g.some((group) => group.title === 'agent-restart' && group.tabCount === 1))
+  it('never reuses session ids across a relay restart and closes the old sessions tabs', async () => {
+    const newSessionWithTab = async () => {
+      const response = await fetch(`${SERVER_URL}/cli/session/new`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ tabGroup: 'agent-restart' }),
+      })
+      const created = (await response.json()) as { id: string; ownershipKey: string }
+      const result = await executeCli({
+        sessionId: created.id,
+        code: js`
+          state.ownPage = await context.newPage();
+          await state.ownPage.goto('about:blank');
+        `,
+      })
+      expect(result.isError).toBeFalsy()
+      return created
+    }
+    // the SDK cleans up with the key it got from session/new, the CLI with the id only
+    const { id: sessionId, ownershipKey } = await newSessionWithTab()
+    const { id: cliSessionId } = await newSessionWithTab()
+    await waitForGroups((g) => g.some((group) => group.title === 'agent-restart' && group.tabCount === 2))
 
     const serviceWorker = await getExtensionServiceWorker(testCtx!.browserContext)
     const waitForConnectionState = async (connected: boolean) => {
@@ -1194,6 +1200,14 @@ describe('Session tab groups', () => {
     testCtx!.relayServer.close()
     await waitForConnectionState(false)
     testCtx!.relayServer = await startPlayWriterCDPRelayServer({ port: TEST_PORT, sessionCounterFile: testCtx!.sessionCounterFile })
+
+    // right after the restart, before the extension reconnects: the relay waits for it
+    const keyedResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ sessionId, ownershipKey, closeCreatedTabs: true }),
+    })
+    expect(await keyedResponse.json()).toEqual({ success: true, closedTabs: 1 })
     await waitForConnectionState(true)
 
     const nextResponse = await fetch(`${SERVER_URL}/cli/session/new`, {
@@ -1224,12 +1238,18 @@ describe('Session tab groups', () => {
       await chrome.tabs.group({ groupId: group.id, tabIds: [tab.id!] })
     })
     await waitForGroups((g) => g.some((group) => group.title === 'agent-restart' && group.tabCount === 2))
-    const cleanupResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
+    // the relay finds the old key on the tabs that attached again
+    await serviceWorker.evaluate(async () => {
+      while ([...globalThis.getExtensionState().tabs.values()].some((tab) => tab.state !== 'connected')) {
+        await new Promise((r) => setTimeout(r, 50))
+      }
+    })
+    const cliResponse = await fetch(`${SERVER_URL}/cli/session/delete`, {
       method: 'POST',
       headers: JSON_HEADERS,
-      body: JSON.stringify({ sessionId, ownershipKey, closeCreatedTabs: true }),
+      body: JSON.stringify({ sessionId: cliSessionId, closeCreatedTabs: true }),
     })
-    expect(await cleanupResponse.json()).toEqual({ success: true })
+    expect(await cliResponse.json()).toEqual({ success: true, closedTabs: 1 })
     expect((await readGroups()).find((g) => g.title === 'agent-restart')?.tabCount).toBe(1)
 
     // close the user tab so later tests start clean

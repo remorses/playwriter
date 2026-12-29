@@ -3944,7 +3944,7 @@ export async function startPlayWriterCDPRelayServer({
   }: {
     sessionId: string
     closeCreatedTabs: boolean
-  }): Promise<{ warning?: string }> {
+  }): Promise<Partial<ClosedTabs>> {
     forgetSession(sessionId)
     const manager = await getExecutorManager()
     const executor = manager.getSession(sessionId)
@@ -3952,24 +3952,10 @@ export async function startPlayWriterCDPRelayServer({
       return {}
     }
     const extensionId = executor.getSessionMetadata().extensionId
-    // The extension tracks tab ownership: tabs a session creates (and their popups) carry its
-    // ownership key. Old extensions reply `{id}` with no result, so tabs stay open.
-    let closeTabsWarning: string | undefined
-    if (closeCreatedTabs && extensionId) {
-      try {
-        const result = (await sendToExtension({
-          extensionId,
-          method: 'closeTabsForKey',
-          params: { key: ownershipKey(sessionId) },
-          timeout: 10000,
-        })) as CloseTabsForKeyResult | undefined
-        if (result?.success !== true) {
-          closeTabsWarning = 'Your Playwriter extension is too old to close session tabs. Update the extension.'
-        }
-      } catch (error) {
-        closeTabsWarning = `Could not close session tabs: ${error instanceof Error ? error.message : String(error)}`
-      }
-    }
+    const closed =
+      closeCreatedTabs && extensionId
+        ? await closeTabsForKey({ key: ownershipKey(sessionId), extensionIds: [extensionId] })
+        : {}
 
     await manager.deleteExecutor(sessionId)
 
@@ -3987,65 +3973,126 @@ export async function startPlayWriterCDPRelayServer({
         disconnectCloudVm(cloudTracking)
       }
     }
-    return { warning: closeTabsWarning }
+    return closed
   }
 
-  /** Closes tabs a session of an older relay start created. The relay no longer knows which
-   *  browser held them, so every local extension gets the key. It includes the old relay id,
-   *  so it matches no tab of another session or a tab the user dragged into the group. */
-  async function closeTabsOfPreviousRelay({ key }: { key: string }): Promise<{ warning?: string }> {
-    const extensions = relayState.getLocalExtensions(store.getState()).filter((ext) => ext.ws)
-    if (extensions.length === 0) {
-      return { warning: 'No Playwriter extension is connected, so the session tabs stay open.' }
-    }
+  type ClosedTabs = { closedTabs: number; warning?: string }
+
+  // The extension tracks tab ownership: tabs a session creates (and their popups) carry its
+  // ownership key. Old extensions reply `{id}` with no result, so tabs stay open.
+  async function closeTabsForKey({ key, extensionIds }: { key: string; extensionIds: string[] }): Promise<ClosedTabs> {
     const results = await Promise.allSettled(
-      extensions.map((ext) => {
-        return sendToExtension({ extensionId: ext.id, method: 'closeTabsForKey', params: { key }, timeout: 10000 })
+      extensionIds.map((extensionId) => {
+        return sendToExtension({ extensionId, method: 'closeTabsForKey', params: { key }, timeout: 10000 })
       }),
     )
-    const warnings = results.flatMap((result) => {
+    let closedTabs = 0
+    const warnings = new Set<string>()
+    for (const result of results) {
       if (result.status === 'rejected') {
-        return [`Could not close session tabs: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+        warnings.add(`Could not close session tabs: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`)
+        continue
       }
-      if ((result.value as CloseTabsForKeyResult | undefined)?.success !== true) {
-        return ['Your Playwriter extension is too old to close session tabs. Update the extension.']
+      const value = result.value as CloseTabsForKeyResult | undefined
+      if (value?.success !== true) {
+        warnings.add('Your Playwriter extension is too old to close session tabs. Update the extension.')
+        continue
       }
-      return []
+      closedTabs += value.closedTabs ?? 0
+    }
+    return { closedTabs, warning: warnings.size > 0 ? [...warnings].join(' ') : undefined }
+  }
+
+  // Extensions retry the relay every 3s, so a client that deletes right after a restart may beat them
+  const EXTENSION_RECONNECT_WAIT_MS = 5000
+
+  async function waitForLocalExtensionIds(): Promise<string[]> {
+    const read = () => {
+      return relayState
+        .getLocalExtensions(store.getState())
+        .filter((ext) => ext.ws)
+        .map((ext) => ext.id)
+    }
+    if (read().length > 0) {
+      return read()
+    }
+    return await new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        unsubscribe()
+        resolve(read())
+      }
+      const timer = setTimeout(done, EXTENSION_RECONNECT_WAIT_MS)
+      const unsubscribe = store.subscribe(() => {
+        if (read().length > 0) {
+          done()
+        }
+      })
     })
-    return { warning: warnings.length > 0 ? [...new Set(warnings)].join(' ') : undefined }
+  }
+
+  /** Keys of a session from an older relay start, read from its tabs that attached again. Session
+   *  ids never repeat across restarts (counter file), so the id alone finds them. */
+  function findPreviousRelayKeys(sessionId: string): string[] {
+    const keys = new Set<string>()
+    for (const ext of relayState.getLocalExtensions(store.getState())) {
+      for (const { ownerKey } of ext.connectedTargets.values()) {
+        // Keys are `<relay uuid>:<session id>`; remote tunnels prefix theirs with `remote:`
+        if (!ownerKey || ownerKey.startsWith(`${relayInstanceId}:`) || ownerKey.startsWith('remote:')) {
+          continue
+        }
+        if (ownerKey.slice(ownerKey.indexOf(':') + 1) === sessionId) {
+          keys.add(ownerKey)
+        }
+      }
+    }
+    return [...keys]
   }
 
   app.post('/cli/session/delete', async (c) => {
     try {
-      const body: { sessionId: string | number; closeCreatedTabs?: boolean; ownershipKey?: string } =
+      const body: { sessionId: string | number; closeCreatedTabs?: boolean; ownershipKey?: unknown } =
         await c.req.json()
       const sessionId = normalizeSessionId(body.sessionId)
 
       if (!sessionId) {
         return c.json({ error: 'sessionId is required' }, 400)
       }
-
-      // A key from an older relay start: its session is gone, but the extension still tags the
-      // tabs it created with that key. Close those, never the current session with the same id.
-      if (body.ownershipKey !== undefined && !body.ownershipKey.endsWith(`:${sessionId}`)) {
-        return c.json({ error: `ownershipKey does not belong to session ${sessionId}` }, 400)
-      }
-      if (body.ownershipKey !== undefined && body.ownershipKey !== ownershipKey(sessionId)) {
-        if (!body.closeCreatedTabs) {
-          return c.json({ success: true })
-        }
-        const { warning } = await closeTabsOfPreviousRelay({ key: body.ownershipKey })
-        return c.json({ success: true, warning })
-      }
+      const key = typeof body.ownershipKey === 'string' ? body.ownershipKey : undefined
 
       const manager = await getExecutorManager()
       const executor = manager.getSession(sessionId)
-      if (!executor) {
-        return c.json({ error: `Session ${sessionId} not found` }, 404)
+      if (executor && (key === undefined || key === ownershipKey(sessionId))) {
+        const result = await deleteSession({ sessionId, closeCreatedTabs: Boolean(body.closeCreatedTabs) })
+        return c.json({ success: true, ...result })
+      }
+      if (key?.startsWith(`${relayInstanceId}:`)) {
+        return key === ownershipKey(sessionId)
+          ? c.json({ error: `Session ${sessionId} not found` }, 404)
+          : c.json({ error: `ownershipKey does not belong to session ${sessionId}` }, 400)
       }
 
-      const { warning } = await deleteSession({ sessionId, closeCreatedTabs: Boolean(body.closeCreatedTabs) })
-      return c.json({ success: true, warning })
+      // The session ran on an older relay start. The extension still tags the tabs it created with
+      // its key, so close those. Never the live session with the same id, never untagged tabs.
+      if (!body.closeCreatedTabs) {
+        return key ? c.json({ success: true }) : c.json({ error: `Session ${sessionId} not found` }, 404)
+      }
+      const keys = key ? [key] : findPreviousRelayKeys(sessionId)
+      if (keys.length === 0) {
+        return c.json({ error: `Session ${sessionId} not found` }, 404)
+      }
+      // Every local extension gets the keys: they hold the old relay id, so they match nothing else
+      const extensionIds = await waitForLocalExtensionIds()
+      if (extensionIds.length === 0) {
+        return c.json({ success: true, closedTabs: 0, warning: 'No Playwriter extension is connected, so the session tabs stay open.' })
+      }
+      const results = await Promise.all(keys.map((k) => closeTabsForKey({ key: k, extensionIds })))
+      const warnings = [...new Set(results.flatMap((r) => (r.warning ? [r.warning] : [])))]
+      return c.json({
+        success: true,
+        closedTabs: results.reduce((sum, r) => sum + r.closedTabs, 0),
+        warning: warnings.length > 0 ? warnings.join(' ') : undefined,
+      })
     } catch (error: any) {
       logger?.error('Delete session endpoint error:', error)
       return c.json({ error: error.message }, 500)
