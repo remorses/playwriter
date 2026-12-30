@@ -93,4 +93,48 @@ describe('playwriter cli help', () => {
       server.close()
     }
   }, 30000)
+
+  test('renders session delete-all in root help and handles empty relay cleanly', async () => {
+    const { stdout: helpOut, stderr: helpErr } = await runCli(['--help'])
+    expect(helpOut).toContain('session delete-all')
+    expect(helpErr).toBe('')
+
+    const port = 19996
+    const { startPlayWriterCDPRelayServer } = await import('./cdp-relay.js')
+    const server = await startPlayWriterCDPRelayServer({ port })
+    try {
+      const { stdout, stderr } = await runCli(['session', 'delete-all', '--host', `http://127.0.0.1:${port}`])
+      expect(stdout.trim()).toBe('No active sessions')
+      expect(stderr).toBe('')
+    } finally {
+      server.close()
+    }
+  }, 30000)
+
+  test('deleteAllSessions deletes every listed session and isolates partial failures', async () => {
+    const { deleteAllSessions } = await import('./relay-sessions.js')
+    const deleted: string[] = []
+    const result = await deleteAllSessions({
+      relay: { host: 'http://127.0.0.1:19988' },
+      list: async () => [
+        { id: '1', stateKeys: [], browser: 'Chrome', profile: null, extensionId: 'ext-1', cwd: null },
+        { id: '2', stateKeys: [], browser: 'Chrome', profile: null, extensionId: 'ext-1', cwd: null },
+        { id: '3', stateKeys: [], browser: 'Chrome', profile: null, extensionId: 'ext-1', cwd: null },
+      ],
+      del: async ({ sessionId }) => {
+        if (sessionId === '2') {
+          throw new Error('session busy')
+        }
+        deleted.push(sessionId)
+        return sessionId === '3' ? { warning: 'kept user tab' } : {}
+      },
+    })
+
+    expect(deleted).toEqual(['1', '3'])
+    expect(result).toEqual({
+      deletedIds: ['1', '3'],
+      failed: [{ sessionId: '2', error: 'session busy' }],
+      warnings: ['kept user tab'],
+    })
+  })
 })

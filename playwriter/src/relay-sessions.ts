@@ -760,6 +760,47 @@ export async function deleteSession({
   })
 }
 
+export type DeleteAllSessionsResult = {
+  deletedIds: string[]
+  failed: Array<{ sessionId: string; error: string }>
+  warnings: string[]
+}
+
+export async function deleteAllSessions({
+  relay,
+  closeCreatedTabs,
+  list = listSessions,
+  del = deleteSession,
+}: {
+  relay: RelayTarget
+  closeCreatedTabs?: boolean
+  list?: typeof listSessions
+  del?: typeof deleteSession
+}): Promise<DeleteAllSessionsResult> {
+  const sessions = await list(relay)
+  const deletedIds: string[] = []
+  const failed: Array<{ sessionId: string; error: string }> = []
+  const warnings: string[] = []
+
+  for (const session of sessions) {
+    const sessionId = String(session.id)
+    try {
+      const result = await del({ relay, sessionId, closeCreatedTabs })
+      deletedIds.push(sessionId)
+      if (result.warning) {
+        warnings.push(result.warning)
+      }
+    } catch (error) {
+      failed.push({
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  return { deletedIds, failed, warnings }
+}
+
 export async function resetSession({ relay, sessionId, cwd }: { relay: RelayTarget; sessionId: string; cwd: string }): Promise<{ pagesCount: number }> {
   return postRelay<{ pagesCount: number }>({ relay, path: '/cli/reset', body: { sessionId, cwd } })
 }
