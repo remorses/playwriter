@@ -2,12 +2,16 @@ import { describe, test, expect } from 'vitest'
 import {
   buildRemoteHelloMessage,
   buildRemoteControlPrompt,
+  buildRemoteControlTarget,
   buildRemoteControlUrl,
+  buildRemoteExtensionWsUrl,
   buildRemoteUpstreamWsUrl,
   buildTunnelOrigin,
   decodeExtensionCdpMessage,
   encodeExtensionCdpCommand,
   extractViewerTunnelId,
+  isDefaultRemoteTunnelBaseDomain,
+  parseRemoteTunnelBaseDomain,
   readAttachedTargetSession,
   generateTunnelId,
   getRemoteCdpCommandRejection,
@@ -15,19 +19,18 @@ import {
   getRemoteExtensionMethodRejection,
   parseRemoteControlUrl,
   REMOTE_EXTENSION_NOT_CONNECTED_ERROR,
+  REMOTE_TUNNEL_BASE_DOMAIN,
   shouldDropRemoteTunnelFrame,
   TRAFORO_TUNNEL_OFFLINE_CLOSE_CODE,
 } from './remote-control.js'
 
 describe('remote-control', () => {
   test('drops only screencast frames when the tunnel buffer is full', () => {
-    expect(
-      [
-        shouldDropRemoteTunnelFrame({ bufferedAmount: 2 * 1024 * 1024, isScreencastFrame: true }),
-        shouldDropRemoteTunnelFrame({ bufferedAmount: 2 * 1024 * 1024, isScreencastFrame: false }),
-        shouldDropRemoteTunnelFrame({ bufferedAmount: 0, isScreencastFrame: true }),
-      ],
-    ).toEqual([true, false, false])
+    expect([
+      shouldDropRemoteTunnelFrame({ bufferedAmount: 2 * 1024 * 1024, isScreencastFrame: true }),
+      shouldDropRemoteTunnelFrame({ bufferedAmount: 2 * 1024 * 1024, isScreencastFrame: false }),
+      shouldDropRemoteTunnelFrame({ bufferedAmount: 0, isScreencastFrame: true }),
+    ]).toEqual([true, false, false])
   })
 
   test('tunnel ids are unguessable and accepted by the Playwriter worker', () => {
@@ -92,9 +95,7 @@ describe('remote-control', () => {
   })
 
   test('explains the unquoted-shell case when the hash is missing', () => {
-    expect(() =>
-      parseRemoteControlUrl('https://playwriter.dev/remote-control'),
-    ).toThrowErrorMatchingInlineSnapshot(`
+    expect(() => parseRemoteControlUrl('https://playwriter.dev/remote-control')).toThrowErrorMatchingInlineSnapshot(`
       [Error: Remote control id is missing. Pass the id from the copied prompt, for example:
         playwriter session new --remote your-id]
     `)
@@ -106,14 +107,18 @@ describe('remote-control', () => {
     expect(() => parseRemoteControlUrl('ftp://nope')).toThrowErrorMatchingInlineSnapshot(
       `[Error: Invalid remote control URL protocol: ftp: (expected https:// or wss://)]`,
     )
-    expect(() => parseRemoteControlUrl('not a url')).toThrowErrorMatchingInlineSnapshot(`[Error: Invalid remote control id: not a url]`)
+    expect(() => parseRemoteControlUrl('not a url')).toThrowErrorMatchingInlineSnapshot(
+      `[Error: Invalid remote control id: not a url]`,
+    )
   })
   test('cdp command guards allow new tabs and block profile-wide clears', () => {
     expect(getRemoteCdpCommandRejection('Page.navigate')).toBeNull()
     expect(getRemoteCdpCommandRejection('Runtime.evaluate')).toBeNull()
     expect(getRemoteCdpCommandRejection('Target.createTarget')).toBeNull()
     expect(getRemoteCdpCommandRejection('Target.closeTarget')).toBeNull()
-    expect(getRemoteCdpCommandRejection('Network.clearBrowserCookies')).toMatchInlineSnapshot(`"Network.clearBrowserCookies is not allowed over Remote control: it clears cookies for EVERY site in the user profile."`)
+    expect(getRemoteCdpCommandRejection('Network.clearBrowserCookies')).toMatchInlineSnapshot(
+      `"Network.clearBrowserCookies is not allowed over Remote control: it clears cookies for EVERY site in the user profile."`,
+    )
     expect(getRemoteCdpCommandRejection('Network.clearBrowserCache')).toBeTruthy()
   })
 
@@ -158,7 +163,9 @@ describe('remote-control', () => {
     expect(getRemoteExtensionMethodRejection('forwardCDPCommand')).toBeNull()
     expect(getRemoteExtensionMethodRejection('updateTabGroup')).toBeNull()
     expect(getRemoteExtensionMethodRejection('createInitialTab')).toBeNull()
-    expect(getRemoteExtensionMethodRejection('ghost-browser')).toMatchInlineSnapshot(`"Ghost Browser APIs are not available over Remote control."`)
+    expect(getRemoteExtensionMethodRejection('ghost-browser')).toMatchInlineSnapshot(
+      `"Ghost Browser APIs are not available over Remote control."`,
+    )
   })
 
   // Every failed dial wakes the tunnel Durable Object. A 500ms retry on 4008
@@ -197,7 +204,9 @@ describe('remote-control', () => {
       }
     `)
     expect(getRemoteDialRetryMs({ closeCode: 1006, failedAttempts: 0 })).toBeGreaterThan(3000)
-    expect(REMOTE_EXTENSION_NOT_CONNECTED_ERROR).toMatchInlineSnapshot(`"Could not reach the remote-control browser. The tunnel dropped. Ask the user to confirm Remote control is still on, then retry. If they clicked Stop sharing, they need to share a fresh id."`)
+    expect(REMOTE_EXTENSION_NOT_CONNECTED_ERROR).toMatchInlineSnapshot(
+      `"Could not reach the remote-control browser. The tunnel dropped. Ask the user to confirm Remote control is still on, then retry. If they clicked Stop sharing, they need to share a fresh id."`,
+    )
     expect(REMOTE_EXTENSION_NOT_CONNECTED_ERROR).not.toContain('chromewebstore')
   })
 
@@ -212,10 +221,59 @@ describe('remote-control', () => {
     `)
   })
 
+  test('normalizes and validates custom tunnel base domains', () => {
+    expect(parseRemoteTunnelBaseDomain('')).toBe(REMOTE_TUNNEL_BASE_DOMAIN)
+    expect(parseRemoteTunnelBaseDomain('   ')).toBe(REMOTE_TUNNEL_BASE_DOMAIN)
+    expect(parseRemoteTunnelBaseDomain('playwriter.dev')).toBe('playwriter.dev')
+    expect(parseRemoteTunnelBaseDomain('TUNNEL.MyCompany.com')).toBe('tunnel.mycompany.com')
+    expect(parseRemoteTunnelBaseDomain('https://tunnel.mycompany.com/')).toBe('tunnel.mycompany.com')
+    expect(parseRemoteTunnelBaseDomain('wss://tunnel.mycompany.com:8443/')).toBe('tunnel.mycompany.com:8443')
+
+    expect(isDefaultRemoteTunnelBaseDomain()).toBe(true)
+    expect(isDefaultRemoteTunnelBaseDomain('playwriter.dev')).toBe(true)
+    expect(isDefaultRemoteTunnelBaseDomain('PLAYWRITER.DEV')).toBe(true)
+    expect(isDefaultRemoteTunnelBaseDomain('tunnel.mycompany.com')).toBe(false)
+
+    expect(() => parseRemoteTunnelBaseDomain('http://tunnel.mycompany.com')).toThrow(
+      'Invalid tunnel domain protocol: http: (expected https:// or wss://)',
+    )
+    expect(() => parseRemoteTunnelBaseDomain('https://tunnel.mycompany.com/custom')).toThrow(
+      'Tunnel base domain must be a host without a path, query, or hash',
+    )
+    expect(() => parseRemoteTunnelBaseDomain('https://user:pass@tunnel.mycompany.com')).toThrow(
+      'Tunnel base domain must not include credentials',
+    )
+    expect(() => parseRemoteTunnelBaseDomain('not a domain')).toThrow('Invalid tunnel base domain')
+  })
+
+  test('custom tunnel base domains emit full wss:// URLs that round-trip through parseRemoteControlUrl', () => {
+    expect(buildRemoteControlTarget({ tunnelId: 'abc123' })).toBe('abc123')
+    expect(buildRemoteControlTarget({ tunnelId: 'abc123', baseDomain: 'playwriter.dev' })).toBe('abc123')
+
+    const target = buildRemoteControlTarget({ tunnelId: 'abc123', baseDomain: 'tunnel.mycompany.com' })
+    expect(target).toBe('wss://tunnel.mycompany.com/tunnel/abc123/extension')
+    expect(buildRemoteExtensionWsUrl({ tunnelId: 'abc123', baseDomain: 'tunnel.mycompany.com' })).toBe(target)
+    expect(parseRemoteControlUrl(target)).toEqual({
+      host: 'tunnel.mycompany.com',
+      wsUrl: 'wss://tunnel.mycompany.com/tunnel/abc123/extension',
+    })
+
+    // Custom viewer URL also preserves its host
+    expect(parseRemoteControlUrl('https://tunnel.mycompany.com/remote-control#abc123')).toEqual({
+      host: 'tunnel.mycompany.com',
+      wsUrl: 'wss://tunnel.mycompany.com/tunnel/abc123/extension',
+    })
+
+    const prompt = buildRemoteControlPrompt({ id: 'abc123', baseDomain: 'tunnel.mycompany.com' })
+    expect(prompt).toContain(
+      'npx -y playwriter@latest session new --remote wss://tunnel.mycompany.com/tunnel/abc123/extension',
+    )
+  })
+
   test('wraps cdp commands for the extension protocol', () => {
-    expect(
-      encodeExtensionCdpCommand({ id: 3, method: 'Page.enable', sessionId: 'pw-tab-1-2' }),
-    ).toMatchInlineSnapshot(`"{"id":3,"method":"forwardCDPCommand","params":{"method":"Page.enable","sessionId":"pw-tab-1-2","params":{}}}"`)
+    expect(encodeExtensionCdpCommand({ id: 3, method: 'Page.enable', sessionId: 'pw-tab-1-2' })).toMatchInlineSnapshot(
+      `"{"id":3,"method":"forwardCDPCommand","params":{"method":"Page.enable","sessionId":"pw-tab-1-2","params":{}}}"`,
+    )
   })
 
   test('decodes every message shape the tunnel sends', () => {

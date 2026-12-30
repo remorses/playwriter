@@ -22,6 +22,7 @@
 import dedent from 'string-dedent'
 
 export const REMOTE_TUNNEL_BASE_DOMAIN = 'playwriter.dev'
+export const REMOTE_TUNNEL_BASE_DOMAIN_STORAGE_KEY = 'playwriterRemoteTunnelBaseDomain'
 export const REMOTE_VIEWER_BASE_URL = 'https://playwriter.dev'
 export const REMOTE_VIEWER_PATH = '/remote-control'
 export const REMOTE_TUNNEL_MAX_BUFFERED_BYTES = 2 * 1024 * 1024
@@ -125,6 +126,73 @@ export function buildTunnelOrigin({
   return `https://${baseDomain}`
 }
 
+/** Normalize and validate a Remote control tunnel base domain (host[:port]). */
+export function parseRemoteTunnelBaseDomain(input: string): string {
+  const trimmed = input.trim()
+  if (!trimmed) {
+    return REMOTE_TUNNEL_BASE_DOMAIN
+  }
+  if (/\s/.test(trimmed)) {
+    throw new Error(`Invalid tunnel base domain: ${input}`)
+  }
+  const hasScheme = trimmed.includes('://')
+  let parsed: URL
+  try {
+    parsed = new URL(hasScheme ? trimmed : `https://${trimmed}`)
+  } catch {
+    throw new Error(`Invalid tunnel base domain: ${input}`)
+  }
+  if (hasScheme && parsed.protocol !== 'https:' && parsed.protocol !== 'wss:') {
+    throw new Error(`Invalid tunnel domain protocol: ${parsed.protocol} (expected https:// or wss://)`)
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`Tunnel base domain must not include credentials: ${input}`)
+  }
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new Error(`Tunnel base domain must be a host without a path, query, or hash: ${input}`)
+  }
+  if (!parsed.hostname) {
+    throw new Error(`Invalid tunnel base domain: ${input}`)
+  }
+  return parsed.host
+}
+
+export function isDefaultRemoteTunnelBaseDomain(baseDomain?: string): boolean {
+  return !baseDomain || baseDomain.trim().toLowerCase() === REMOTE_TUNNEL_BASE_DOMAIN
+}
+
+/** WebSocket URL a remote relay dials to connect to the shared extension. */
+export function buildRemoteExtensionWsUrl({
+  tunnelId,
+  baseDomain = REMOTE_TUNNEL_BASE_DOMAIN,
+}: {
+  tunnelId: string
+  baseDomain?: string
+}): string {
+  return `wss://${baseDomain}/tunnel/${encodeURIComponent(tunnelId)}/extension`
+}
+
+/**
+ * Value passed to `playwriter session new --remote <target>`.
+ * Default playwriter.dev uses the bare tunnel id; custom domains carry the full
+ * wss:// tunnel URL so the CLI dials the self-hosted worker directly.
+ */
+export function buildRemoteControlTarget({
+  tunnelId,
+  baseDomain = REMOTE_TUNNEL_BASE_DOMAIN,
+}: {
+  tunnelId: string
+  baseDomain?: string
+}): string {
+  if (isDefaultRemoteTunnelBaseDomain(baseDomain)) {
+    return tunnelId
+  }
+  return buildRemoteExtensionWsUrl({
+    tunnelId,
+    baseDomain: parseRemoteTunnelBaseDomain(baseDomain),
+  })
+}
+
 /** WebSocket URL the extension dials to register itself as the tunnel upstream. */
 export function buildRemoteUpstreamWsUrl({
   tunnelId,
@@ -166,9 +234,7 @@ export function extractViewerTunnelId(url: string): string | null {
  */
 export function parseRemoteControlUrl(url: string): { wsUrl: string; host: string } {
   const trimmed = url.trim()
-  const resolved = /^[a-z0-9-]{1,63}$/.test(trimmed)
-    ? buildRemoteControlUrl({ tunnelId: trimmed })
-    : trimmed
+  const resolved = /^[a-z0-9-]{1,63}$/.test(trimmed) ? buildRemoteControlUrl({ tunnelId: trimmed }) : trimmed
   let parsed: URL
   try {
     parsed = new URL(resolved)
@@ -189,7 +255,7 @@ export function parseRemoteControlUrl(url: string): { wsUrl: string; host: strin
 
   const viewerTunnelId = extractViewerTunnelId(resolved)
   if (viewerTunnelId) {
-    return resolvePathFormTunnel(viewerTunnelId)
+    return resolvePathFormTunnel(viewerTunnelId, { host: parsed.host, isSecure })
   }
 
   // A pasted path-form tunnel URL round-trips instead of losing the id.
@@ -306,15 +372,11 @@ export function decodeExtensionCdpMessage(raw: string): DecodedExtensionMessage 
  * Session id of an announced tab, taken from a `Target.attachedToTarget` event.
  * The extension announces the tab where sharing started first, right after `hello`.
  */
-export function readAttachedTargetSession(
-  message: DecodedExtensionMessage,
-): { sessionId: string; url: string } | null {
+export function readAttachedTargetSession(message: DecodedExtensionMessage): { sessionId: string; url: string } | null {
   if (message.kind !== 'event' || message.method !== 'Target.attachedToTarget') {
     return null
   }
-  const params = message.params as
-    | { sessionId?: string; targetInfo?: { url?: string; type?: string } }
-    | undefined
+  const params = message.params as { sessionId?: string; targetInfo?: { url?: string; type?: string } } | undefined
   if (!params?.sessionId) {
     return null
   }
@@ -395,7 +457,13 @@ export const REMOTE_DIAL_GIVE_UP_MS = 10 * 60_000
  * reconnect. Each dial that fails before any message doubles the delay, so an
  * id whose user stopped sharing is not redialed every few seconds forever.
  */
-export function getRemoteDialRetryMs({ closeCode, failedAttempts }: { closeCode: number; failedAttempts: number }): number {
+export function getRemoteDialRetryMs({
+  closeCode,
+  failedAttempts,
+}: {
+  closeCode: number
+  failedAttempts: number
+}): number {
   const baseMs = closeCode === TRAFORO_TUNNEL_OFFLINE_CLOSE_CODE ? 1_000 : REMOTE_UPSTREAM_RECONNECT_MS + 1_000
   return Math.min(baseMs * 2 ** Math.max(0, failedAttempts - 1), REMOTE_DIAL_MAX_RETRY_MS)
 }
@@ -408,11 +476,12 @@ export const REMOTE_EXTENSION_NOT_CONNECTED_ERROR = dedent`
 // Prompt copied to the clipboard when the user enables remote control
 // ---------------------------------------------------------------------------
 
-export function buildRemoteControlPrompt({ id }: { id: string }): string {
+export function buildRemoteControlPrompt({ id, baseDomain }: { id: string; baseDomain?: string }): string {
+  const target = buildRemoteControlTarget({ tunnelId: id, baseDomain })
   return dedent`
     Connect to my Chrome browser:
 
-    npx -y playwriter@latest session new --remote ${id}
+    npx -y playwriter@latest session new --remote ${target}
 
     Then use the printed session id. Read https://playwriter.dev/SKILL.md. NEVER share this id.
   `
