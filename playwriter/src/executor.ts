@@ -2191,6 +2191,12 @@ export class PlaywrightExecutor {
         passkeys: {
           enable: (options: { page: Page }) => {
             const page = resolveSandboxPage({ helper: 'passkeys.enable', page: options?.page })
+            // TODO: Patchright stores the page's main context with no world when another client turns Runtime on, so binding calls fail
+            if (this.patchright) {
+              throw new Error(
+                'passkeys.enable does not work in Patchright sessions. Create a new session without --patchright (`playwriter session new`) and run passkeys.enable there.',
+              )
+            }
             return enablePasskeys({ page, log: (message) => this.logger.log(message) })
           },
         },
