@@ -501,10 +501,27 @@ describe('action recording', () => {
     })
     await new Promise((r) => setTimeout(r, 200))
 
-    const owner = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const patchright = (await import('@playwriter/patchright-core')).chromium as typeof chromium
+    const owner = await patchright.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
     const other = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
     const ownerPage = owner.contexts()[0].pages().find((p) => p.url().includes('?binding-owner'))!
     expect(other.contexts()[0].pages().some((p) => p.url().includes('?binding-owner'))).toBe(true)
+    // A Patchright CLI session that read the tab's logs sees the calling context as world-less
+    const session = (await (await fetch(`${SERVER_URL}/cli/session/new`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ patchright: true }),
+    })).json()) as { id: string }
+    const execute = await fetch(`${SERVER_URL}/cli/execute`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        sessionId: session.id,
+        timeout: 30000,
+        code: `const p = context.pages().find((p) => p.url().includes('?binding-owner')); await getLatestLogs({ page: p }); return p.url()`,
+      }),
+    })
+    expect(((await execute.json()) as { text: string }).text).toContain('binding-owner')
     // Slow binding: the other client answers first if it answers at all
     await ownerPage.exposeFunction('slowDouble', async (n: number) => {
       await new Promise((r) => setTimeout(r, 300))
@@ -514,6 +531,7 @@ describe('action recording', () => {
     const result = await ownerPage.evaluate(() => (window as any).slowDouble(21).catch((e: Error) => e.message))
     expect(result).toBe(42)
 
+    await deleteSession(session.id)
     await other.close()
     await owner.close()
   }, 120000)
