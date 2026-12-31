@@ -436,18 +436,17 @@ Verify the order on the shop page. For bank codes or app approvals, use `handoff
 
 ## passkeys
 
-`passkeys.enable({ page })` makes Playwriter the passkey provider of that tab and its iframes until it closes. Works in background tabs, with no dialog. Keys are saved in `~/.playwriter/passkeys.json` before the site gets them.
+`passkeys.enable({ page })` makes Playwriter answer passkey prompts in that tab, in the background with no dialog. Keys are saved in `~/.playwriter/passkeys.json`.
 
 ```js
-await passkeys.enable({ page: state.page }) // once per tab, before the click
-await state.page.getByRole('button', { name: 'Add passkey' }).click() // create(): a new Playwriter passkey
-await state.page.getByRole('button', { name: 'Use security key' }).click() // get(): signed with it
+await passkeys.enable({ page: state.page })
+await state.page.getByRole('button', { name: 'Add passkey' }).click()
 ```
 
-- `create()` always makes a Playwriter passkey. Register one only on accounts the user asked for.
-- `get()` falls back to Chrome (Apple Passwords) when Playwriter has no passkey for the site. Chrome refuses that in a background tab.
-- `playwriter passkey list|delete|export|import` manages the keys. `export` prints private keys.
-- Does not work in `--patchright` sessions yet.
+- Register passkeys only on accounts the user asked for.
+- Sites with no Playwriter passkey get Chrome's own prompt, which fails in background tabs.
+- `playwriter passkey list|delete|export|import` manages the keys.
+- Not available in `--patchright` sessions.
 
 ## context variables
 
