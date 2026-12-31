@@ -108,7 +108,14 @@ export type PasskeyResult =
       }
     }
 
-type Caller = { origin: string; host: string; crossOrigin: boolean; topOrigin: string }
+type Caller = {
+  origin: string
+  host: string
+  crossOrigin: boolean
+  topOrigin: string
+  /** Permissions Policy of the document: publickey-credentials-create / -get */
+  allows: { create: boolean; get: boolean }
+}
 
 // ── store ────────────────────────────────────────────────────────────────────
 
@@ -131,16 +138,70 @@ export function parsePasskeys({ data, source }: { data: Partial<PasskeysFile> | 
   for (const passkey of passkeys) {
     const missing = PASSKEY_STRING_FIELDS.filter((field) => typeof passkey?.[field] !== 'string')
     if (missing.length) throw new Error(`${source}: passkey ${passkey?.id ?? '?'} has no ${missing.join(', ')}`)
-    try {
-      crypto.createPrivateKey({ key: Buffer.from(passkey.privateKey, 'base64url'), format: 'der', type: 'pkcs8' })
-    } catch {
-      throw new Error(`${source}: passkey ${passkey.id} has an unusable privateKey`)
+    if (!isBase64Url(passkey.id) || !passkey.id || !isBase64Url(passkey.userHandle) || !passkey.userHandle) {
+      throw new Error(`${source}: passkey ${passkey.id} has an id or userHandle that is not base64url`)
     }
+    if (!isP256PrivateKey(passkey.privateKey)) throw new Error(`${source}: passkey ${passkey.id} has no P-256 privateKey`)
   }
   return passkeys
 }
 
 const PASSKEY_STRING_FIELDS = ['id', 'rpId', 'userHandle', 'userName', 'userDisplayName', 'privateKey', 'createdAt'] as const
+const BASE64URL = /^[A-Za-z0-9_-]*$/
+
+function isBase64Url(value: string): boolean {
+  return typeof value === 'string' && BASE64URL.test(value)
+}
+
+function isP256PrivateKey(value: string): boolean {
+  if (!isBase64Url(value)) return false
+  try {
+    const key = crypto.createPrivateKey({ key: Buffer.from(value, 'base64url'), format: 'der', type: 'pkcs8' })
+    return key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve === 'prime256v1'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The binding is a page global, so any page script can call it with any value. Returns a
+ * request with only known fields of the right type, or undefined.
+ */
+export function parseRequest(value: PasskeyRequest | undefined): PasskeyRequest | undefined {
+  const isString = (v: string | undefined) => typeof v === 'string'
+  const isBase64UrlList = (v: string[] | undefined) => Array.isArray(v) && v.every((item) => isBase64Url(item))
+  if (value?.type === 'create') {
+    const { challenge, rp, user, pubKeyCredParams, excludeCredentials, credProps } = value
+    const valid =
+      isBase64Url(challenge) &&
+      (rp?.id === undefined || isString(rp.id)) &&
+      isString(rp?.name) &&
+      isBase64Url(user?.id) &&
+      user.id.length > 0 &&
+      isString(user.name) &&
+      isString(user.displayName) &&
+      Array.isArray(pubKeyCredParams) &&
+      pubKeyCredParams.every((p) => isString(p?.type) && typeof p.alg === 'number') &&
+      isBase64UrlList(excludeCredentials) &&
+      typeof credProps === 'boolean'
+    if (!valid) return undefined
+    return {
+      type: 'create',
+      challenge,
+      rp: { id: rp.id, name: rp.name },
+      user: { id: user.id, name: user.name, displayName: user.displayName },
+      pubKeyCredParams: pubKeyCredParams.map((p) => ({ type: p.type, alg: p.alg })),
+      excludeCredentials,
+      credProps,
+    }
+  }
+  if (value?.type === 'get') {
+    const { challenge, rpId, allowCredentials } = value
+    if (!isBase64Url(challenge) || (rpId !== undefined && !isString(rpId)) || !isBase64UrlList(allowCredentials)) return undefined
+    return { type: 'get', challenge, rpId, allowCredentials }
+  }
+  return undefined
+}
 
 /** Atomic write: temp file, fsync, rename, then fsync the folder so the rename survives a crash. Hold the lock. */
 function writePasskeys({ file, passkeys }: { file: string; passkeys: StoredPasskey[] }): void {
@@ -149,7 +210,7 @@ function writePasskeys({ file, passkeys }: { file: string; passkeys: StoredPassk
   const data: PasskeysFile = { passkeys }
   const fd = fs.openSync(tmp, 'w', PRIVATE_FILE_MODE)
   try {
-    fs.writeSync(fd, JSON.stringify(data, null, 2) + '\n')
+    fs.writeFileSync(fd, JSON.stringify(data, null, 2) + '\n')
     fs.fsyncSync(fd)
   } finally {
     fs.closeSync(fd)
@@ -208,7 +269,11 @@ export function importPasskeys({ file = PASSKEYS_FILE, data, source }: { file?: 
     fn: () => {
       const current = readPasskeys({ file })
       const known = new Set(current.map((p) => p.id))
-      const added = passkeys.filter((p) => !known.has(p.id))
+      const added = passkeys.filter((p) => {
+        if (known.has(p.id)) return false
+        known.add(p.id)
+        return true
+      })
       if (added.length) writePasskeys({ file, passkeys: [...current, ...added] })
       return { added: added.length, total: passkeys.length }
     },
@@ -320,8 +385,9 @@ function createAndStore({
     [cborText('authData'), cborBytes(authData)],
   ])
 
-  // Disk first: if this fails the site gets an error and never stores a key we lack
-  writePasskeys({ file, passkeys: [...stored, passkey] })
+  // Disk first: if this fails the site gets an error and never stores a key we lack.
+  // Validated like a file read, so a bad entry can never make the whole file unreadable.
+  writePasskeys({ file, passkeys: [...stored, ...parsePasskeys({ data: { passkeys: [passkey] }, source: 'new passkey' })] })
 
   return {
     passkey,
@@ -390,22 +456,35 @@ async function callerFromFrame(frame: Frame): Promise<Caller | Error> {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalhost)) {
     return new Error(`${url.origin} is not a secure context`)
   }
-  const documentOrigin = await readDocumentOrigin(frame)
-  if (documentOrigin !== url.origin) return new Error(`document origin ${documentOrigin} differs from ${url.origin}`)
+  const doc = await readDocument(frame)
+  if (doc.origin !== url.origin) return new Error(`document origin ${doc.origin} differs from ${url.origin}`)
+  if (!doc.secure) return new Error(`${url.origin} is not a secure context`)
   let top = frame
   let crossOrigin = false
   for (let parent = frame.parentFrame(); parent; parent = parent.parentFrame()) {
     top = parent
     if (safeUrl(parent.url())?.origin !== url.origin) crossOrigin = true
   }
-  return { origin: url.origin, host: url.hostname, crossOrigin, topOrigin: safeUrl(top.url())?.origin ?? 'null' }
+  return { origin: url.origin, host: url.hostname, crossOrigin, topOrigin: safeUrl(top.url())?.origin ?? 'null', allows: doc.allows }
 }
 
 type FrameSession = { send(method: string, params?: object): Promise<any> }
 // Cached: each getExistingCDPSession call adds an event forwarder for good
 const frameSessions = new WeakMap<Frame, Promise<FrameSession>>()
 
-async function readDocumentOrigin(frame: Frame): Promise<string> {
+// document.featurePolicy is Chrome's API for the Permissions Policy of a document
+const READ_DOCUMENT_JS = dedent`
+  ({
+    origin: self.origin,
+    secure: self.isSecureContext,
+    allows: {
+      create: document.featurePolicy?.allowsFeature('publickey-credentials-create') ?? true,
+      get: document.featurePolicy?.allowsFeature('publickey-credentials-get') ?? true,
+    },
+  })
+`
+
+async function readDocument(frame: Frame): Promise<{ origin: string; secure: boolean; allows: Caller['allows'] }> {
   let session = frameSessions.get(frame)
   if (!session) {
     const page = frame.page()
@@ -418,8 +497,8 @@ async function readDocumentOrigin(frame: Frame): Promise<string> {
     frameId: frame.frameId(),
     worldName: PLAYWRITER_WORLD_NAME,
   })
-  const { result } = await cdp.send('Runtime.evaluate', { expression: 'self.origin', contextId: executionContextId, returnByValue: true })
-  return String(result.value)
+  const { result } = await cdp.send('Runtime.evaluate', { expression: READ_DOCUMENT_JS, contextId: executionContextId, returnByValue: true })
+  return result.value
 }
 
 function safeUrl(value: string): URL | undefined {
@@ -450,21 +529,23 @@ export async function enablePasskeys({
 }): Promise<void> {
   if (enabledPages.has(page)) return
   enabledPages.add(page)
-  await page.exposeBinding(BINDING_NAME, async ({ frame }: { frame: Frame }, request: PasskeyRequest) => {
+  await page.exposeBinding(BINDING_NAME, async ({ frame }: { frame: Frame }, raw: PasskeyRequest | undefined) => {
+    const request = parseRequest(raw)
+    if (!request) return webAuthnError('TypeError', 'invalid request')
     const caller = await callerFromFrame(frame).catch((error: Error) => error)
     if (caller instanceof Error) return webAuthnError('SecurityError', caller.message)
+    if (!caller.allows[request.type]) {
+      return webAuthnError('NotAllowedError', `publickey-credentials-${request.type} is disabled by the Permissions Policy of ${caller.origin}`)
+    }
     try {
-      if (request?.type === 'create') {
+      if (request.type === 'create') {
         const { result, passkey } = makeCredential({ request, caller, file })
         if (passkey) log(`[passkeys] created passkey ${passkey.id} for ${passkey.rpId} user "${passkey.userName}" on ${caller.origin}`)
         return result
       }
-      if (request?.type === 'get') {
-        const { result, passkey } = getAssertion({ request, caller, file })
-        if (passkey) log(`[passkeys] signed in with passkey ${passkey.id} for ${passkey.rpId} on ${caller.origin}`)
-        return result
-      }
-      return webAuthnError('NotSupportedError', 'unknown request')
+      const { result, passkey } = getAssertion({ request, caller, file })
+      if (passkey) log(`[passkeys] signed in with passkey ${passkey.id} for ${passkey.rpId} on ${caller.origin}`)
+      return result
     } catch (error) {
       log(`[passkeys] ${caller.origin}: ${error instanceof Error ? error.message : String(error)}`)
       return webAuthnError('NotAllowedError', error instanceof Error ? error.message : String(error))
@@ -521,11 +602,12 @@ const PASSKEY_OVERRIDE_JS = dedent`
       })
     }
     const fail = (error) => new DOMException(error.message, error.name)
-    // Resolves on the first click or key press in the page, like a user picking a passkey from autofill
+    // Resolves on the next real click or key press, like a user picking a passkey from autofill.
+    // Not navigator.userActivation: Playwright's evaluate (passkeys.enable itself) counts as one.
     const userActivation = (signal) => {
-      if (navigator.userActivation?.hasBeenActive) return Promise.resolve()
       return new Promise((resolve, reject) => {
-        const done = () => {
+        const done = (event) => {
+          if (!event.isTrusted) return
           removeEventListener('pointerdown', done, true)
           removeEventListener('keydown', done, true)
           resolve()

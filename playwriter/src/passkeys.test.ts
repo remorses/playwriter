@@ -4,6 +4,7 @@
 // not covered here: headless pages are always visible.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -15,7 +16,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from '@simplewebauthn/server'
-import { enablePasskeys, readPasskeys } from './passkeys.js'
+import { enablePasskeys, importPasskeys, readPasskeys } from './passkeys.js'
 
 const RP_ID = 'localhost'
 
@@ -29,6 +30,7 @@ describe('passkeys', () => {
     server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' })
       if (req.url === '/sandboxed') return res.end('<!doctype html><iframe sandbox="allow-scripts" src="/"></iframe>')
+      if (req.url === '/no-get') return res.end(`<!doctype html><iframe allow="publickey-credentials-get 'none'" src="/"></iframe>`)
       res.end('<!doctype html><title>passkey test</title>')
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -123,14 +125,18 @@ describe('passkeys', () => {
       expect(signedIn.verified).toBe(true)
     }
 
-    // Autofill (conditional) sign-in is answered after the first click, like picking from autofill
+    // Autofill (conditional) sign-in waits for a real click, like picking from autofill. The evaluate
+    // calls above gave the page user activation, which must not count.
     const conditional = await generateAuthenticationOptions({ rpID: RP_ID })
-    await second.evaluate((json) => {
-      ;(window as any).conditional = (navigator as any).credentials.get({
+    const beforeClick = await second.evaluate(async (json) => {
+      const request = (navigator as any).credentials.get({
         mediation: 'conditional',
         publicKey: (globalThis as any).PublicKeyCredential.parseRequestOptionsFromJSON(json as any),
       })
+      ;(window as any).conditional = request
+      return Promise.race([request.then(() => 'answered'), new Promise((resolve) => setTimeout(() => resolve('pending'), 300))])
     }, conditional)
+    expect(beforeClick).toBe('pending')
     await second.mouse.click(1, 1)
     const fromAutofill = await second.evaluate(async () => ((await (window as any).conditional) as any).toJSON())
     const autofillVerified = await verifyAuthenticationResponse({
@@ -192,6 +198,46 @@ describe('passkeys', () => {
         .then(() => 'signed', (error: DOMException) => `${error.name}: ${error.message}`)
     })
     expect(fromSandbox.replace(origin, '<origin>')).toMatchInlineSnapshot(`"SecurityError: Playwriter passkeys: document origin null differs from <origin>"`)
+
+    // An iframe whose Permissions Policy turns off get() gets no signature
+    await page.goto(`${origin}/no-get`)
+    const noGet = page.frames().find((frame) => frame !== page.mainFrame())!
+    await noGet.waitForLoadState()
+    const fromNoGet = await noGet.evaluate(async () => {
+      return (navigator as any).credentials
+        .get({ publicKey: { challenge: new Uint8Array(32) } })
+        .then(() => 'signed', (error: DOMException) => error.name)
+    })
+    expect(fromNoGet).toBe('NotAllowedError')
     await page.close()
+  })
+
+  it('refuses bad page requests and bad imports without breaking the store', async () => {
+    const page = await newPasskeyPage()
+    const before = readPasskeys({ file })
+    const badUser = await page.evaluate(async () => {
+      const result = await (window as any).__playwriterPasskey({
+        type: 'create',
+        challenge: 'AAAA',
+        rp: { name: 'x' },
+        user: { id: 'AAAA', name: 'agent', displayName: 5 },
+        pubKeyCredParams: [],
+        excludeCredentials: [],
+        credProps: false,
+      })
+      return result.error?.name
+    })
+    expect(badUser).toBe('TypeError')
+    expect(readPasskeys({ file })).toEqual(before)
+    await page.close()
+
+    const imported = path.join(path.dirname(file), 'imported.json')
+    const p256 = before[0]
+    const p384 = crypto.generateKeyPairSync('ec', { namedCurve: 'P-384' }).privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url')
+    expect(() =>
+      importPasskeys({ file: imported, data: { passkeys: [{ ...p256, privateKey: p384 }] }, source: 'export.json' }),
+    ).toThrow(/has no P-256 privateKey/)
+    expect(importPasskeys({ file: imported, data: { passkeys: [p256, p256] }, source: 'export.json' })).toEqual({ added: 1, total: 2 })
+    expect(readPasskeys({ file: imported }).length).toBe(1)
   })
 })
