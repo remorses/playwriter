@@ -28,6 +28,7 @@
   "devDependencies": {
     "@mizchi/selector-generator": "1.50.0-next",
     "@mozilla/readability": "^0.6.0",
+    "@simplewebauthn/server": "^14.2.1",
     "@types/chrome": "^0.0.315",
     "@types/js-beautify": "^1.14.3",
     "@types/node": "^24.13.3",
@@ -61,6 +62,7 @@
     "posthtml": "^0.16.7",
     "string-dedent": "^3.0.2",
     "strip-ansi": "^7.1.2",
+    "tldts": "^7.6.10",
     "undici": "^7.29.0",
     "ws": "^8.21.3",
     "zod": "^4.3.5",

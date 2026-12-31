@@ -54,6 +54,7 @@ import {
   DEFAULT_DEVICE_EXPIRES_IN_SECONDS,
 } from './cloud-client.js'
 import { printTelemetryNoticeOnce } from './telemetry.js'
+import { PASSKEYS_FILE, deletePasskey, importPasskeys, readPasskeys } from './passkeys.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -1446,6 +1447,47 @@ cli
       process.exit(1)
     }
     await ensureRelayServer({ logger: console })
+  })
+
+cli
+  .command('passkey list', 'List the passkeys agents created with passkeys.enable({ page })')
+  .action(() => {
+    const passkeys = readPasskeys()
+    if (!passkeys.length) {
+      console.log(`No passkeys in ${PASSKEYS_FILE}`)
+      return
+    }
+    const rows = [['ID', 'SITE', 'USER', 'CREATED'], ...passkeys.map((p) => [p.id, p.rpId, p.userName, p.createdAt])]
+    const widths = rows[0].map((_, column) => Math.max(...rows.map((row) => row[column].length)))
+    for (const row of rows) console.log(row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd())
+  })
+
+cli
+  .command('passkey delete <id>', 'Delete a passkey. Remove it on the site too, or the account keeps an unusable key')
+  .action((id: string) => {
+    if (!deletePasskey({ id })) {
+      console.error(`No passkey with id ${id}. Run: playwriter passkey list`)
+      process.exit(1)
+    }
+    console.log(`Deleted passkey ${id}`)
+  })
+
+cli
+  .command('passkey export', 'Print all passkeys as JSON, private keys included. Keep the output secret')
+  .action(() => {
+    console.log(JSON.stringify({ passkeys: readPasskeys() }, null, 2))
+  })
+
+cli
+  .command('passkey import <file>', 'Add the passkeys of an export file. Passkeys already stored are kept')
+  .action((file: string) => {
+    try {
+      const { added, total } = importPasskeys({ data: JSON.parse(fs.readFileSync(file, 'utf8')), source: file })
+      console.log(`Imported ${added} passkey(s), ${total - added} already stored`)
+    } catch (error) {
+      console.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+      process.exit(1)
+    }
   })
 
 cli.command('logfile', 'Print the path to the relay server log file').action(() => {

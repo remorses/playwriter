@@ -434,6 +434,21 @@ await state.sheet.frame.getByRole('button', { name: /^(Pay|Continue)$/ }).click(
 
 Verify the order on the shop page. For bank codes or app approvals, use `handoff`.
 
+## passkeys
+
+`passkeys.enable({ page })` makes Playwriter the passkey provider of that tab and its iframes until it closes. Works in background tabs, with no dialog. Keys are saved in `~/.playwriter/passkeys.json` before the site gets them.
+
+```js
+await passkeys.enable({ page: state.page }) // once per tab, before the click
+await state.page.getByRole('button', { name: 'Add passkey' }).click() // create(): a new Playwriter passkey
+await state.page.getByRole('button', { name: 'Use security key' }).click() // get(): signed with it
+```
+
+- `create()` always makes a Playwriter passkey. Register one only on accounts the user asked for.
+- `get()` falls back to Chrome (Apple Passwords) when Playwriter has no passkey for the site. Chrome refuses that in a background tab.
+- `playwriter passkey list|delete|export|import` manages the keys. `export` prints private keys.
+- Does not work in `--patchright` sessions yet.
+
 ## context variables
 
 - `state` - object persisted between calls **within your session**. Each session has its own isolated state. Use to store pages, data, listeners (e.g., `state.page = await context.newPage({ idleTimeoutMs: 10 * 60_000 })`)

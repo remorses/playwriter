@@ -45,6 +45,7 @@ import { createDemoVideo } from './ffmpeg.js'
 import { type GhostCursorClientOptions } from './ghost-cursor.js'
 import { GhostCursorController } from './ghost-cursor-controller.js'
 import { openGooglePay } from './google-pay.js'
+import { enablePasskeys } from './passkeys.js'
 import { clearHandoff, handoff, waitForHandoff, type HandoffOptions, type WaitForHandoffOptions } from './handoff.js'
 import { createCloudScope } from './cloud-scope.js'
 import { challengeWarning, detectChallenge, MAX_CHALLENGE_WAIT_MS, PROBE_TIMEOUT_MS } from './challenge-detection.js'
@@ -2186,6 +2187,12 @@ export class PlaywrightExecutor {
         openGooglePay: (options: { page: Page; button: Locator }) => {
           resolveSandboxPage({ helper: 'openGooglePay', page: options?.page })
           return openGooglePay(options)
+        },
+        passkeys: {
+          enable: (options: { page: Page }) => {
+            const page = resolveSandboxPage({ helper: 'passkeys.enable', page: options?.page })
+            return enablePasskeys({ page, log: (message) => this.logger.log(message) })
+          },
         },
         recording: {
           start: recordingApi.start,
