@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.18.0
+
+1. **Playwriter passkeys.** Agents can register and use passkeys with no dialog, Touch ID or focus change, also in background tabs. Keys are saved on disk before the site gets them.
+
+   ```js
+   await passkeys.enable({ page: state.page })
+   await state.page.getByRole('button', { name: 'Add passkey' }).click()
+   ```
+
+   Manage the keys with `playwriter passkey list`, `delete`, `export` and `import`. In an enabled tab, sign-in falls back to Chrome's own passkeys when Playwriter has no key for the site. Not available in Patchright sessions.
+
+2. **Pay with Google Pay.** `openGooglePay({ page, button })` opens the Google Pay sheet in the user's Chrome as a background tab, without stealing focus. Works with Stripe Checkout.
+
+3. **Close a session's tabs, also after the relay restarts.** Only tabs the session created and their popups close, never a tab the user dragged into its group. Works with the Chrome Web Store extension. [#149](https://github.com/remorses/playwriter/issues/149)
+
+   ```bash
+   playwriter session delete <id> --close-tabs
+   ```
+
+   MCP: `session_delete` with `closeTabs: true`. SDK: `connectViaExtension({ closeTabsOnEnd: true })`. HTTP: `POST /cli/session/delete { sessionId, closeCreatedTabs: true }`, optionally with the `ownershipKey` from `POST /cli/session/new`.
+
+4. Exposed bindings no longer fail with "Assertion error" when several Playwriter clients share a tab.
+5. `playwriter cloud login` backs off correctly when the server asks it to slow down, stops polling after the code expires and reports network failures clearly.
+6. The skill shows how to write a site SDK with the Node API: a class whose constructor takes one object with the page and shared data, with one object argument per method.
+
 ## 0.17.0
 
 1. **Take turns on a shared tab.** Use `await using connection = await connectViaExtension({ sessionName: 'shop', idleTimeoutMs: 60_000, exclusive: true })`. Waiting processes report who holds the session. Pass `signal: AbortSignal.timeout(30_000)` to limit the wait.
