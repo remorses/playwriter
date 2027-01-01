@@ -11,6 +11,7 @@ import pc from 'picocolors'
 import dedent from 'string-dedent'
 import { getListeningPidsForPort, killPid } from './kill-port.js'
 import { VERSION, getCdpUrl, sleep, LOG_FILE_PATH } from './utils.js'
+import { getRelayEnv } from './relay-env.js'
 import { isRemoteExtensionKey } from './relay-state.js'
 import { getChromium, type Browser } from './playwright-import.js'
 import type { TabGroupColor } from './protocol.js'
@@ -437,7 +438,7 @@ async function ensureRelayServerImpl(options: EnsureRelayServerOptions = {}): Pr
     cwd: os.homedir(),
     detached: true,
     stdio: 'ignore',
-    env: { ...process.env, ...additionalEnv },
+    env: { ...getRelayEnv(process.env), ...additionalEnv },
   })
 
   serverProcess.unref()
