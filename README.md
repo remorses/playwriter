@@ -432,6 +432,10 @@ Example: summarize CDP traffic counts by direction + method:
 jq -r '.direction + "\t" + (.message.method // "response")' ~/.playwriter/cdp.jsonl | uniq -c
 ```
 
+### Windows background tab timeouts
+
+On Windows, Chrome runs background tab renderers (`active: false`) at low priority (`IDLE_PRIORITY_CLASS` + EcoQoS), so CPU load from other processes can cause CDP commands on a newly opened tab to time out. To keep background tabs at foreground priority, configure the Chrome enterprise policy `ForceForegroundPriorityForAllTabs` (Chrome 146+) or `ForceForegroundPriorityForUrls` (Chrome 149+) (both require administrator rights).
+
 ## Support
 
 If Playwriter is useful to you, consider [sponsoring the project](https://github.com/sponsors/remorses).

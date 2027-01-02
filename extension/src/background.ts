@@ -94,6 +94,21 @@ const FAST_CDP_COMMAND_TIMEOUT_MS = new Map<string, number>([
   ['Target.setAutoAttach', 10000],
 ])
 
+function isWindowsPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const navigatorWithUaData = navigator as NavigatorWithUaData
+  const uaPlatform = navigatorWithUaData.userAgentData?.platform
+  if (uaPlatform) return uaPlatform.toLowerCase() === 'windows'
+  return /windows/i.test(navigator.userAgent)
+}
+
+function formatCdpTimeoutMessage(method: string, timeout: number): string {
+  const reason = isWindowsPlatform()
+    ? 'tab renderer may have gotten no CPU; Chrome runs background tabs at low priority on Windows'
+    : 'tab may be frozen/hibernated'
+  return `CDP command timed out after ${timeout}ms: ${method} (${reason})`
+}
+
 async function sendCommandWithTimeout(
   debuggee: chrome.debugger.DebuggerSession,
   method: string,
@@ -106,7 +121,7 @@ async function sendCommandWithTimeout(
       chrome.debugger.sendCommand(debuggee, method, params),
       new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
-          reject(new Error(`CDP command timed out after ${timeout}ms: ${method} (tab may be frozen/hibernated)`))
+          reject(new Error(formatCdpTimeoutMessage(method, timeout)))
         }, timeout)
       }),
     ])
@@ -148,6 +163,7 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback:
 
 type NavigatorWithUaData = Navigator & {
   userAgentData?: {
+    platform?: string
     brands: Array<{ brand: string; version: string }>
     getHighEntropyValues?: (hints: string[]) => Promise<{
       fullVersionList?: Array<{ brand: string; version: string }>
