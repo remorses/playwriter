@@ -26,7 +26,6 @@ import {
   discoverBrowserOptions,
   executeInSession,
   formatBrowserTable,
-  isLocalRelay,
   listSessions,
   newSession,
   resetSession,
@@ -42,6 +41,19 @@ const require = createRequire(import.meta.url)
 const DEFAULT_EXEC_TIMEOUT = Number(process.env.PLAYWRITER_EXEC_TIMEOUT) || 10000
 const LOG_TIMEOUT_MS = 1000
 const REMOTE_CHECK_TIMEOUT_MS = 3000
+/** A remote relay that answered this recently is not checked again before the next tool */
+const REMOTE_CHECK_FRESH_MS = 5000
+/** fetch() cause codes that mean the remote relay cannot be reached, as opposed to answering with an error */
+const CONNECTION_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ENETUNREACH',
+  'ETIMEDOUT',
+])
 const SESSION_LIST_EXTENSION_WAIT_MS = 2000
 const CLEANUP_TIMEOUT_MS = 3000
 const HTTP_NOT_FOUND = 404
@@ -102,11 +114,27 @@ const mcpLogger = {
   },
 }
 
-/** Called before every tool, so a crashed or upgraded local relay comes back. */
-async function ensureLocalRelay(): Promise<void> {
-  if (isLocalRelay(relay)) {
+/** When the remote relay last answered /version. 0 until it has */
+let remoteRelayAnsweredAt = 0
+
+/**
+ * Called before every tool. A crashed or upgraded local relay comes back. A remote relay is
+ * checked here rather than only at startup, so an MCP started while the remote machine was off
+ * or asleep works once it is back. Relay requests have no timeout of their own, so without this
+ * check a call to a sleeping host would hang until the connect timeout and fail with "fetch failed".
+ * A relay that answered in the last few seconds is not checked again, to spare busy sessions a
+ * round trip per call.
+ */
+async function ensureRelay(): Promise<void> {
+  const remoteHost = process.env.PLAYWRITER_HOST
+  if (!remoteHost) {
     await ensureRelayServer({ logger: mcpLogger })
+    return
   }
+  if (Date.now() - remoteRelayAnsweredAt < REMOTE_CHECK_FRESH_MS) {
+    return
+  }
+  await checkRemoteServer(remoteHost)
 }
 
 async function checkRemoteServer(host: string): Promise<void> {
@@ -120,14 +148,16 @@ async function checkRemoteServer(host: string): Promise<void> {
     if (!response.ok) {
       throw new Error(`Server responded with status ${response.status}`)
     }
+    remoteRelayAnsweredAt = Date.now()
   } catch (error: any) {
-    const isConnectionError = error.cause?.code === 'ECONNREFUSED' || error.name === 'TimeoutError'
+    const code: string | undefined = error.cause?.code
+    const isConnectionError = (code !== undefined && CONNECTION_ERROR_CODES.has(code)) || error.name === 'TimeoutError'
     if (isConnectionError) {
       throw new Error(
         `Cannot connect to remote relay server at ${host}. Make sure 'npx -y playwriter serve' is running on the host machine.`,
       )
     }
-    throw new Error(`Failed to connect to remote relay server: ${error.message}`)
+    throw new Error(`Failed to connect to remote relay server at ${host}: ${error.message}${code ? ` (${code})` : ''}`)
   }
 }
 
@@ -260,7 +290,7 @@ server.tool(
   },
   async ({ code, timeout, session }, extra) => {
     try {
-      await ensureLocalRelay()
+      await ensureRelay()
       const sessionId = await resolveSessionId(session)
       const result = await executeInSession({ relay, sessionId, code, timeout, cwd: process.cwd(), signal: extra.signal })
       if (result.status === HTTP_NOT_FOUND) {
@@ -305,7 +335,7 @@ server.tool(
   { session: sessionParam },
   async ({ session }) => {
     try {
-      await ensureLocalRelay()
+      await ensureRelay()
       const sessionId = await resolveSessionId(session)
       const { pagesCount } = await resetSession({ relay, sessionId, cwd: process.cwd() })
       return textResult({ text: `Connection reset successfully. ${pagesCount} page(s) available.` })
@@ -324,7 +354,7 @@ server.tool(
   {},
   async () => {
     try {
-      await ensureLocalRelay()
+      await ensureRelay()
       const [sessions, browsers] = await Promise.all([
         listSessions(relay),
         discoverBrowserOptions({ relay, extensionWaitMs: SESSION_LIST_EXTENSION_WAIT_MS, logger: mcpLogger }),
@@ -386,7 +416,7 @@ server.tool(
   },
   async (params) => {
     try {
-      await ensureLocalRelay()
+      await ensureRelay()
       const { session, warnings } = await createSession({
         ...params,
         direct: params.direct === 'auto' ? '' : params.direct,
@@ -418,7 +448,7 @@ server.tool(
   },
   async ({ session, patchright, tabGroup, tabGroupColor }) => {
     try {
-      await ensureLocalRelay()
+      await ensureRelay()
       const sessionId = await resolveSessionId(session)
       const result = await updateSession({
         relay,
@@ -454,7 +484,7 @@ server.tool(
   },
   async ({ session, closeTabs }) => {
     try {
-      await ensureLocalRelay()
+      await ensureRelay()
       const sessionId = session || defaultSessionId
       if (!sessionId) {
         return textResult({ text: 'No default session to delete. Pass session.', isError: true })
@@ -500,9 +530,13 @@ export async function startMcp(options: { host?: string; token?: string } = {}) 
   const remoteHost = process.env.PLAYWRITER_HOST
   if (remoteHost) {
     mcpLogger.log(`Using remote CDP relay server: ${remoteHost}`)
-    await checkRemoteServer(remoteHost)
+    // Not fatal and not awaited: MCP clients do not restart a server that exits at startup, so
+    // exiting here would leave the session without Playwriter after the remote machine comes back.
+    void checkRemoteServer(remoteHost).catch((error: Error) => {
+      mcpLogger.error(`${error.message} Starting anyway; tools check the relay again before each call.`)
+    })
   } else {
-    await ensureLocalRelay()
+    await ensureRelay()
   }
 
   process.stdin.on('end', () => void cleanupAndExit())
