@@ -71,6 +71,7 @@ export default defineConfig({
         offscreen: resolve(__dirname, 'src/offscreen.html'),
         welcome: resolve(__dirname, 'src/welcome.html'),
         tutorial: resolve(__dirname, 'src/tutorial.html'),
+        approval: resolve(__dirname, 'src/approval.html'),
       },
       output: {
         entryFileNames: '[name].js',

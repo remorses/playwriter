@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Playwriter</title>
+    <style>
+      /* Colors of Chrome permission prompts */
+      :root {
+        color-scheme: light dark;
+        --background: light-dark(#ffffff, #282a2d);
+        --text: light-dark(#1f1f1f, #e3e3e3);
+        --muted: light-dark(#474747, #c4c7c5);
+        --button: light-dark(#d3e3fd, #004a77);
+        --button-text: light-dark(#041e49, #c2e7ff);
+        --focus: light-dark(#0b57d0, #a8c7fa);
+      }
+      * {
+        margin: 0;
+        box-sizing: border-box;
+        outline: 0;
+      }
+      body {
+        padding: 16px 20px 14px;
+        font: 13px/1.4 system-ui, sans-serif;
+        color: var(--text);
+        background: var(--background);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      header,
+      #description,
+      footer {
+        color: var(--muted);
+      }
+      h1 {
+        margin: 12px 0 6px;
+        font-size: 13px;
+        font-weight: 400;
+      }
+      #site {
+        display: block;
+        font-size: 20px;
+        font-weight: 500;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+      }
+      #buttons {
+        display: grid;
+        gap: 8px;
+        margin: 16px 0 12px;
+      }
+      button {
+        padding: 9px 16px;
+        border: 0;
+        border-radius: 20px;
+        font: inherit;
+        font-weight: 500;
+        color: var(--button-text);
+        background: var(--button);
+      }
+      button:hover:enabled {
+        filter: brightness(0.94);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.6;
+      }
+      footer {
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <main tabindex="-1" role="alertdialog" aria-labelledby="title" aria-describedby="description">
+      <header><img src="/icons/icon-green-128.png" width="20" height="20" alt="" />Playwriter</header>
+      <h1 id="title"></h1>
+      <p id="description"></p>
+      <div id="buttons">
+        <button id="chrome" disabled>Allow until Chrome closes</button>
+        <button id="tab" disabled></button>
+        <button id="deny" disabled>Don't allow</button>
+      </div>
+      <footer>Right-click the Playwriter icon to forget answers.</footer>
+    </main>
+    <script src="./approval.ts" type="module"></script>
+  </body>
+</html>

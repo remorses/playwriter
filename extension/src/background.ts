@@ -37,6 +37,25 @@ import {
 import { handleGhostBrowserCommand, type GhostBrowserCommandParams } from 'playwriter/src/ghost-browser'
 import { RemoteTunnel } from './remote-tunnel'
 import {
+  answersPreflightOfNewSite,
+  approveSiteInTab,
+  checkTabCommand,
+  checkTabNavigation,
+  failPausedRequest,
+  filterCookies,
+  focusQuestion,
+  forgetSiteAnswers,
+  forgetTabApprovals,
+  isAskingBeforeNewSite,
+  isProfileCookieCommand,
+  releaseTabForNewSession,
+  requireNamedSites,
+  requireSite,
+  requireTabList,
+  setAskBeforeNewSite,
+  trackPausedRequest,
+} from './site-approval'
+import {
   canReattach,
   endTabSession,
   recordInitScript,
@@ -981,6 +1000,7 @@ async function dispatchRelayMessage(message: any, sink: RelayMessageSink): Promi
   // without attaching, so an agent sees tabs the user never shared and attaches only the one it picks.
   if (message.method === 'listAllTabs') {
     try {
+      await requireTabList()
       const [tabs, targets, groups] = await Promise.all([
         chrome.tabs.query({}),
         chrome.debugger.getTargets(),
@@ -1022,6 +1042,12 @@ async function dispatchRelayMessage(message: any, sink: RelayMessageSink): Promi
       return
     }
     const tabId = target.tabId
+    try {
+      await requireSite({ url: target.url, tabId, action: 'use' })
+    } catch (error: any) {
+      sink.send({ id: message.id, error: `${message.method}: ${error.message}` })
+      return
+    }
     if (message.method === 'closeTab') {
       chrome.tabs.remove(tabId).then(
         () => sink.send({ id: message.id, result: { success: true } satisfies TabActionResult }),
@@ -1171,6 +1197,11 @@ async function dispatchRelayMessage(message: any, sink: RelayMessageSink): Promi
   // This allows calling chrome.ghostPublicAPI, chrome.ghostProxies, chrome.projects
   // from the playwriter executor sandbox when running in Ghost Browser
   if (message.method === 'ghost-browser') {
+    // These APIs open tabs and read profile data without a site check
+    if (await isAskingBeforeNewSite()) {
+      sink.send({ id: message.id, error: 'Ghost Browser APIs are not available while "Ask before agents use a new site" is on.' })
+      return
+    }
     const params = message.params as GhostBrowserCommandParams
     const result = await handleGhostBrowserCommand(params, chrome)
     if (!result.success) {
@@ -1503,11 +1534,19 @@ async function handleCommand(
 ): Promise<any> {
   if (msg.method !== 'forwardCDPCommand') return
 
-  // Tunneled relays: reject whole-profile destructive commands before routing.
-  if (remoteRuntime) {
-    const rejection = getRemoteCdpCommandRejection(msg.params.method)
-    if (rejection) {
+  // Reject whole-profile commands before routing: from tunneled relays, and when each site needs an approval.
+  const asking = await isAskingBeforeNewSite()
+  if (remoteRuntime || asking) {
+    const when = asking ? 'while "Ask before agents use a new site" is on' : undefined
+    const rejection = getRemoteCdpCommandRejection(msg.params.method, when)
+    // This mode filters the cookies instead, see Network.getAllCookies below
+    const filtersCookies = !remoteRuntime && msg.params.method === 'Network.getAllCookies'
+    if (rejection && !filtersCookies) {
       throw new Error(rejection)
+    }
+    // Storage changes the data of any site, loadNetworkResource follows redirects, the others carry any command
+    if (asking && /^(Storage\.|Network\.loadNetworkResource|Target\.(sendMessageToTarget|exposeDevToolsProtocol))/.test(msg.params.method)) {
+      throw new Error(`${msg.params.method} is not allowed ${when}: it can reach any site.`)
     }
   }
 
@@ -1530,6 +1569,28 @@ async function handleCommand(
   }
 
   const debuggee = targetTabId ? { tabId: targetTabId } : undefined
+  const debuggerSession: chrome.debugger.DebuggerSession = {
+    ...debuggee,
+    sessionId: msg.params.sessionId !== targetTab?.sessionId ? msg.params.sessionId : undefined,
+  }
+  const command = { session: debuggerSession, method: msg.params.method, params: msg.params.params as any }
+
+  try {
+    // Check the site that the tab shows now, see checkTabCommand.
+    if (targetTabId && !isProfileCookieCommand(command.method, command.params)) {
+      await checkTabCommand({ tabId: targetTabId, method: command.method, params: command.params, release: disconnectTab, waitForRelease })
+    }
+    if (command.method === 'Page.navigate') {
+      await requireSite({ url: command.params?.url, tabId: targetTabId })
+    }
+    if (asking && answersPreflightOfNewSite(command)) {
+      return await chrome.debugger.sendCommand(debuggerSession, 'Fetch.continueRequest', { requestId: command.params.requestId })
+    }
+    if (asking) await requireNamedSites(command)
+  } catch (error) {
+    await failPausedRequest(command)
+    throw error
+  }
 
   // Root-level Target.setAutoAttach must apply to all connected tabs since
   // CDP auto-attach is per-debugger-session. Without this, OOPIF targets never attach.
@@ -1547,6 +1608,15 @@ async function handleCommand(
     await Promise.all(
       connectedTabIds.map(async (tabId) => {
         try {
+          const { groupTitle, groupKey, groupColor } = store.getState().tabs.get(tabId) ?? {}
+          const released = await releaseTabForNewSession({
+            tabId,
+            release: disconnectTab,
+            reconnect: async () => {
+              if (!store.getState().tabs.has(tabId)) await connectTab(tabId, { groupTitle, groupKey, groupColor })
+            },
+          })
+          if (released) return
           await sendCommandWithTimeout({ tabId }, 'Target.setAutoAttach', params, 10000)
         } catch (error) {
           logger.debug('Failed to set auto-attach for tab:', tabId, error)
@@ -1596,6 +1666,7 @@ async function handleCommand(
 
     case 'Target.createTarget': {
       const url = msg.params.params?.url || 'about:blank'
+      await requireSite({ url })
       // The session's tab group title + owning session key travel on the
       // forwarded command (relay fills them from the client connection).
       const groupTitle = normalizeTabGroupTitle(msg.params.tabGroup) || undefined
@@ -1605,6 +1676,7 @@ async function handleCommand(
       const tab = await createTabInPreferredWindow({ url, active: false })
       if (!tab.id) throw new Error('Failed to create tab')
       const tabId = tab.id
+      if (await isAskingBeforeNewSite()) await approveSiteInTab({ tabId, url })
       setTabConnecting(tabId, { groupTitle, groupKey, groupColor })
       logger.debug('Created tab:', tabId, 'waiting for it to load...')
       await sleep(100)
@@ -1640,11 +1712,6 @@ async function handleCommand(
 
   logger.debug('CDP command:', msg.params.method, 'for tab:', targetTabId)
 
-  const debuggerSession: chrome.debugger.DebuggerSession = {
-    ...debuggee,
-    sessionId: msg.params.sessionId !== targetTab.sessionId ? msg.params.sessionId : undefined,
-  }
-
   const method = msg.params.method
   const isRootSession = !debuggerSession.sessionId
   const params = isRootSession
@@ -1654,6 +1721,11 @@ async function handleCommand(
   const result = timeout
     ? await sendCommandWithTimeout(debuggerSession, method, params, timeout)
     : await chrome.debugger.sendCommand(debuggerSession, method, params)
+  // Playwright reads all cookies for context.cookies(url) and page.request, then filters them itself
+  if (method === 'Network.getAllCookies') {
+    const { cookies } = result as Protocol.Network.GetAllCookiesResponse
+    return { cookies: await filterCookies(cookies) } satisfies Protocol.Network.GetAllCookiesResponse
+  }
   if (!isRootSession) {
     return result
   }
@@ -1680,6 +1752,7 @@ function onDebuggerEvent(source: chrome.debugger.DebuggerSession, method: string
   if (DROPPED_CDP_EVENTS.has(method)) {
     return
   }
+  trackPausedRequest({ session: source, method, params })
 
   const tab = source.tabId ? store.getState().tabs.get(source.tabId) : undefined
   if (!tab) return
@@ -2421,6 +2494,18 @@ async function disconnectTab(tabId: number): Promise<void> {
   // WS connection is maintained even with no tabs - maintainConnection handles it
 }
 
+/** Resolves when the tab is no longer connected. Returns null when it is not connected now. */
+function waitForRelease(tabId: number): Promise<void> | null {
+  if (!store.getState().tabs.has(tabId)) return null
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribe(({ tabs }) => {
+      if (tabs.has(tabId)) return
+      unsubscribe()
+      resolve()
+    })
+  })
+}
+
 async function toggleExtensionForActiveTab(): Promise<{ isConnected: boolean; state: ExtensionState }> {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true })
   const tab = tabs[0]
@@ -3050,6 +3135,7 @@ function updateIconsForStoreChange({ state, prevState }: { state: ExtensionState
 async function onTabRemoved(tabId: number): Promise<void> {
   popupSourceTabMap.delete(tabId)
   forgetRemoteTab(tabId)
+  void forgetTabApprovals(tabId)
   const { tabs } = store.getState()
   if (!tabs.has(tabId)) return
   logger.debug(`Connected tab ${tabId} was closed, disconnecting`)
@@ -3097,6 +3183,11 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
     return
   }
 
+  // While a site question waits, the click brings it to the front. On a connected tab, it stops the agent
+  if (store.getState().tabs.get(tab.id)?.state !== 'connected' && (await focusQuestion())) {
+    return
+  }
+
   if (tab.windowId !== undefined) {
     store.setState({ currentTabId: tab.id, preferredWindowId: tab.windowId })
   }
@@ -3108,6 +3199,9 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
 
   const { tabs, connectionState } = store.getState()
   const tabInfo = tabs.get(tab.id)
+
+  // An icon click on a disconnected tab approves its site in this tab
+  if (tabInfo?.state !== 'connected') await approveSiteInTab({ tabId: tab.id, url: tab.url })
 
   // A click that disconnects clears it again in detachTab
   if (isOwnExtensionPage(tab.url)) {
@@ -3135,6 +3229,7 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
 
   if (tabInfo?.state === 'connected') {
     await disconnectTab(tab.id)
+    await forgetTabApprovals(tab.id)
   } else {
     await connectTab(tab.id)
   }
@@ -3169,7 +3264,9 @@ void connectionManager.maintainLoop()
 //   │                              │   icon right-click (contexts: ['action'])
 //   ├─ Copy remote agent prompt …  │ only while sharing ──> same items
 //   ├─ Copy remote id …            │
-//   └─ Stop sharing …              ┘
+//   ├─ Stop sharing …              ┘
+//   ├─ Ask before agents use a new site (checkbox) ─> same item
+//   └─ Forget site answers …       only while asking ──> same item
 //
 // Sounds play in the offscreen document (service workers have no Web Audio):
 // `success` after every clipboard copy.
@@ -3187,6 +3284,8 @@ const MENU = {
   copyRemotePrompt: 'playwriter-copy-remote-prompt',
   copyRemoteId: 'playwriter-copy-remote-id',
   stopSharing: 'playwriter-stop-sharing',
+  askBeforeNewSite: 'playwriter-ask-before-new-site',
+  forgetSiteAnswers: 'playwriter-forget-site-answers',
 } as const
 
 const PAGE_MENU_CONTEXTS: chrome.contextMenus.CreateProperties['contexts'] = [
@@ -3242,6 +3341,18 @@ const menusReady: Promise<void> = chrome.contextMenus.removeAll().then(() => {
     contexts: SHARED_MENU_CONTEXTS,
     visible: false,
   })
+  chrome.contextMenus.create({
+    id: MENU.askBeforeNewSite,
+    type: 'checkbox',
+    title: 'Ask before agents use a new site',
+    contexts: SHARED_MENU_CONTEXTS,
+  })
+  chrome.contextMenus.create({
+    id: MENU.forgetSiteAnswers,
+    title: 'Forget site answers: ask again for every site',
+    contexts: SHARED_MENU_CONTEXTS,
+    visible: false,
+  })
 })
 
 function updateMenus(updates: Array<[string, Omit<chrome.contextMenus.CreateProperties, 'id'>]>): void {
@@ -3274,6 +3385,21 @@ function updateSharingMenus(): void {
   ])
 }
 updateSharingMenus()
+function updateSiteAnswerMenus(checked: boolean): void {
+  updateMenus([
+    [MENU.askBeforeNewSite, { checked }],
+    [MENU.forgetSiteAnswers, { visible: checked }],
+  ])
+}
+void isAskingBeforeNewSite().then(updateSiteAnswerMenus)
+
+async function toggleAskBeforeNewSite(tabId: number): Promise<void> {
+  const checked = !(await isAskingBeforeNewSite())
+  await setAskBeforeNewSite(checked)
+  updateSiteAnswerMenus(checked)
+  checkConnectedTabs()
+  await toastTab(tabId, checked ? 'Asking before new sites' : 'Not asking')
+}
 
 // Toast in the tab's isolated world: the toolbar toast on attached tabs, else the
 // content-script.ts toast. Best-effort: restricted pages (chrome://, Web Store)
@@ -3390,6 +3516,7 @@ async function copyElementLocator(options: { info: chrome.contextMenus.OnClickDa
   }
   const tabState = store.getState().tabs.get(tabId)?.state
   if (tabState !== 'connected' && tabState !== 'connecting') {
+    await approveSiteInTab({ tabId, url: tab.url })
     // Not awaited: without a running relay the tab waits in 'connecting'.
     void connectTab(tabId)
   }
@@ -3624,6 +3751,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             const sourceTabId = popupSourceTabMap.get(tabId)
             const sourceTabInfo = sourceTabId === undefined ? undefined : tabs.get(sourceTabId)
             logger.debug('Tab added to managed group:', tabId, currentGroup.title, 'source:', sourceTabId)
+            // The user dragged the tab into the group: the same as an icon click. A tab that a page
+            // opened has a source, or joins the group without a groupId change.
+            if (changeInfo.groupId !== undefined && sourceTabId === undefined) {
+              await approveSiteInTab({ tabId, url: tab.url })
+            }
             await connectTab(tabId, {
               groupTitle: currentGroup.title,
               groupKey: sourceTabInfo?.groupKey,
@@ -3866,6 +3998,12 @@ async function runMenuAction(info: chrome.contextMenus.OnClickData, tab: chrome.
         return await copyReactSource({ info, tab })
       case MENU.copyRemotePrompt:
         return await copyRemoteText({ tabId, kind: 'prompt' })
+      case MENU.askBeforeNewSite:
+        return await toggleAskBeforeNewSite(tabId)
+      case MENU.forgetSiteAnswers:
+        await forgetSiteAnswers()
+        checkConnectedTabs()
+        return await toastTab(tabId, 'Forgot site answers')
       case MENU.copyRemoteId:
         return await copyRemoteText({ tabId, kind: 'id' })
       case MENU.stopSharing:
@@ -4186,6 +4324,22 @@ chrome.webNavigation.onCommitted.addListener((details) => {
   logger.warn('Detaching tab that navigated to an extension page:', details.tabId)
   detachTab(details.tabId, true)
 })
+
+// "Ask before agents use a new site": check a connected tab when its main frame goes to another site.
+function checkNavigation(options: { details: { tabId: number; frameId: number; url: string }; phase: 'started' | 'committed' }): void {
+  const { details, phase } = options
+  const { tabId, frameId, url } = details
+  if (frameId !== 0 || store.getState().tabs.get(tabId)?.state !== 'connected') return
+  checkTabNavigation({ tabId, url, phase, release: disconnectTab, waitForRelease }).catch((error: Error) => {
+    logger.debug('Navigation to a site without an approval:', tabId, error.message)
+  })
+}
+/** Tabs can show a site without an approval after the user turns the mode on or forgets the answers. */
+function checkConnectedTabs(): void {
+  for (const tabId of store.getState().tabs.keys()) checkNavigation({ details: { tabId, frameId: 0, url: '' }, phase: 'committed' })
+}
+chrome.webNavigation.onBeforeNavigate.addListener((details) => checkNavigation({ details, phase: 'started' }))
+chrome.webNavigation.onCommitted.addListener((details) => checkNavigation({ details, phase: 'committed' }))
 
 // Re-inject the toolbar after hard navigations in connected tabs.
 // The isolated script is destroyed on every full page load, so we re-run
